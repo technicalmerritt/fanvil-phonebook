@@ -1,0 +1,600 @@
+/**
+ * Stock take rules.
+ *
+ *  - The owner starts a session. It stays open across days and devices until he finishes it.
+ *  - First save for a product in a session SETS its Syncro quantity to the count.
+ *    Every later save for the same product in that session ADDS to it.
+ *  - Nothing is written to Syncro except in response to a tap. Every write is logged with the
+ *    old and new value so it can be undone.
+ */
+import type { Config } from "./config.js";
+import { type DB, logChange, now, tx } from "./db.js";
+import {
+  barcodeKey,
+  duplicateCandidates,
+  findByBarcode,
+  findTargetLocal,
+  findTargetRemote,
+  getProduct,
+  refreshProduct,
+  upsertProduct,
+  type ProductRow,
+  type TargetRow,
+} from "./catalog.js";
+import type { SyncroClient } from "./syncro.js";
+import type { TargetClient } from "./target.js";
+import type { BarcodeInfo, BarcodeProvider } from "./lookup.js";
+import { suggestRetail } from "./pricing.js";
+import { generatedCode } from "./labels.js";
+
+export interface Deps {
+  db: DB;
+  cfg: Config;
+  syncro: SyncroClient;
+  target: TargetClient;
+  barcode: BarcodeProvider | null;
+}
+
+/** Supplier key from SUPPLIERS, e.g. "target", "techpoint", "mobilesentrix", "other". */
+export type Supplier = string;
+
+export interface Session {
+  id: number;
+  name: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  last_location: string;
+}
+
+// ---------------- sessions ----------------
+
+export function openSession(db: DB): Session | undefined {
+  return db.prepare("SELECT * FROM sessions WHERE status = 'open' ORDER BY id DESC LIMIT 1").get() as Session | undefined;
+}
+
+export function startSession(db: DB, name?: string): Session {
+  const existing = openSession(db);
+  if (existing) return existing;
+  const label = name?.trim() || `Stock take ${new Date().toLocaleDateString("en-GB")}`;
+  const r = db.prepare("INSERT INTO sessions (name, started_at) VALUES (?, ?)").run(label, now());
+  return db.prepare("SELECT * FROM sessions WHERE id = ?").get(Number(r.lastInsertRowid)) as unknown as Session;
+}
+
+export function finishSession(db: DB, id: number) {
+  db.prepare("UPDATE sessions SET status = 'finished', finished_at = ? WHERE id = ?").run(now(), id);
+}
+
+function requireSession(db: DB, id: number): Session {
+  const s = db.prepare("SELECT * FROM sessions WHERE id = ?").get(id) as Session | undefined;
+  if (!s) throw new Error("Stock take session not found");
+  if (s.status !== "open") throw new Error("That stock take has been finished. Start a new one.");
+  return s;
+}
+
+export function sessionCount(db: DB, sessionId: number, productId: number) {
+  return db.prepare("SELECT * FROM counts WHERE session_id = ? AND product_id = ?").get(sessionId, productId) as
+    | { counted: number; qty_before: number; created_new: number }
+    | undefined;
+}
+
+// ---------------- scanning ----------------
+
+export interface ProductView {
+  id: number;
+  name: string;
+  description: string;
+  barcode: string;
+  quantity: number;
+  price_retail: number | null;
+  price_cost: number | null;
+  serialized: boolean;
+  maintain_stock: boolean;
+  disabled: boolean;
+  photo_url: string | null;
+  location: string;
+  counted_this_session: number | null;
+  extra_barcodes: number;
+  reason?: string;
+}
+
+export function view(db: DB, p: ProductRow, sessionId?: number | null, reason?: string): ProductView {
+  const c = sessionId ? sessionCount(db, sessionId, p.id) : undefined;
+  return {
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    barcode: p.upc_raw.trim(),
+    quantity: p.quantity,
+    price_retail: p.price_retail,
+    price_cost: p.price_cost,
+    serialized: Boolean(p.serialized),
+    maintain_stock: Boolean(p.maintain_stock),
+    disabled: Boolean(p.disabled),
+    photo_url: p.photo_url,
+    location: p.physical_location,
+    counted_this_session: c ? c.counted : null,
+    extra_barcodes: (db.prepare("SELECT COUNT(*) AS n FROM barcode_aliases WHERE product_id = ?").get(p.id) as { n: number }).n,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+export interface Prefill {
+  source: "target" | "barcodedb" | "photo" | "manual";
+  name: string;
+  description: string;
+  long_description?: string;
+  supplier: Supplier | null;
+  cost: number | null;
+  retail: number | null;
+  image_url: string | null;
+  target_stockcode?: string;
+  target_stock?: number | null;
+  mpc?: string;
+  category?: string;
+  provider?: string;
+}
+
+export type ScanResult =
+  | { kind: "ignored"; barcode: string; reason: string }
+  | { kind: "found"; barcode: string; product: ProductView }
+  | { kind: "multiple"; barcode: string; products: ProductView[] }
+  | { kind: "new"; barcode: string; prefill: Prefill; matches: ProductView[]; lookups: string[] };
+
+function targetPrefill(t: TargetRow, cfg: Config): Prefill {
+  // Same shape as the feed's products: name = manufacturer part code, description = Target's description.
+  const desc = t.description ?? "";
+  return {
+    source: "target",
+    name: t.manupartcode || desc.slice(0, 60) || t.stockcode,
+    description: desc,
+    long_description: t.extendeddescription ?? undefined,
+    supplier: "target",
+    cost: t.cost_ex_vat,
+    retail: suggestRetail(t.cost_ex_vat, cfg.pricing),
+    image_url: t.image_url,
+    target_stockcode: t.stockcode,
+    target_stock: t.stock,
+    mpc: t.manupartcode ?? undefined,
+    category: t.category ?? undefined,
+  };
+}
+
+function barcodePrefill(b: BarcodeInfo): Prefill {
+  const name = [b.brand && !b.name.toLowerCase().includes(b.brand.toLowerCase()) ? b.brand : "", b.name].filter(Boolean).join(" ");
+  return {
+    source: "barcodedb",
+    name: name.slice(0, 60),
+    description: b.description?.slice(0, 500) || name,
+    supplier: null,
+    cost: null,
+    retail: null,
+    image_url: b.imageUrl ?? null,
+    mpc: b.mpn,
+    category: b.category,
+    provider: b.provider,
+  };
+}
+
+export async function resolveScan(d: Deps, code: string, sessionId?: number | null): Promise<ScanResult> {
+  const barcode = code.trim();
+  const key = barcodeKey(barcode);
+  if (!key) throw new Error("Empty barcode");
+
+  const ign = d.db.prepare("SELECT reason FROM ignored WHERE barcode_key = ?").get(key) as { reason: string } | undefined;
+  if (ign) return { kind: "ignored", barcode, reason: ign.reason };
+
+  let hits = findByBarcode(d.db, barcode);
+  if (hits.length === 0 && d.syncro.configured) {
+    // Maybe added in Syncro since the last sync: ask Syncro directly.
+    try {
+      const r = await d.syncro.request<{ products: any[] }>("GET", `/products?query=${encodeURIComponent(barcode)}`);
+      for (const p of r.products ?? []) upsertProduct(d.db, p);
+      hits = findByBarcode(d.db, barcode);
+    } catch {
+      /* offline or no permission: carry on with the cache */
+    }
+  }
+  const enabled = hits.filter((h) => !h.disabled);
+  const use = enabled.length ? enabled : hits;
+  if (use.length === 1) {
+    const fresh = d.syncro.configured ? await refreshProduct(d.db, d.syncro, use[0].id).catch(() => use[0]) : use[0];
+    return { kind: "found", barcode, product: view(d.db, fresh, sessionId) };
+  }
+  if (use.length > 1) return { kind: "multiple", barcode, products: use.map((p) => view(d.db, p, sessionId)) };
+
+  // Not in Syncro. Target data next, then a barcode database.
+  const lookups: string[] = [];
+  let prefill: Prefill | null = null;
+  let t = findTargetLocal(d.db, barcode);
+  if (!t && d.target.configured) {
+    try {
+      t = await findTargetRemote(d.db, d.target, barcode);
+      lookups.push(t ? "Target: found" : "Target: no match");
+    } catch (e) {
+      lookups.push(`Target search failed: ${(e as Error).message}`);
+    }
+  }
+  if (t) prefill = targetPrefill(t, d.cfg);
+
+  if (!prefill && d.barcode) {
+    try {
+      const b = await d.barcode.lookup(barcode);
+      lookups.push(`${d.barcode.name}: ${b ? "found" : "no match"}`);
+      if (b) {
+        prefill = barcodePrefill(b);
+        // The barcode database often gives the part code, which Target does search on.
+        if (b.mpn && d.target.configured) {
+          const t2 = findTargetLocal(d.db, b.mpn) ?? (await findTargetRemote(d.db, d.target, b.mpn).catch(() => undefined));
+          if (t2) {
+            prefill = { ...targetPrefill(t2, d.cfg), image_url: t2.image_url ?? prefill.image_url };
+            lookups.push("Target: found by part code");
+          }
+        }
+      }
+    } catch (e) {
+      lookups.push(`${d.barcode.name} failed: ${(e as Error).message}`);
+    }
+  }
+  prefill ??= { source: "manual", name: "", description: "", supplier: null, cost: null, retail: null, image_url: null };
+
+  const matches = duplicateCandidates(d.db, {
+    name: prefill.name,
+    description: prefill.description,
+    mpc: prefill.mpc,
+    stockcode: prefill.target_stockcode,
+  }).map((p) => view(d.db, p, sessionId, p.reason));
+  return { kind: "new", barcode, prefill, matches, lookups };
+}
+
+// ---------------- saving counts ----------------
+
+export interface SaveInput {
+  sessionId: number;
+  productId: number;
+  qty: number; // counted this scan (before multiplier)
+  multiplier?: number;
+  location?: string;
+  serials?: string[];
+}
+
+export interface SaveResult {
+  product: ProductView;
+  oldQty: number;
+  newQty: number;
+  mode: "set" | "add";
+  changeIds: number[];
+  warnings: string[];
+}
+
+export async function saveCount(d: Deps, inp: SaveInput): Promise<SaveResult> {
+  const session = requireSession(d.db, inp.sessionId);
+  const mult = Math.max(1, Math.floor(inp.multiplier ?? 1));
+  const serials = (inp.serials ?? []).map((s) => s.trim()).filter(Boolean);
+  const p = await refreshProduct(d.db, d.syncro, inp.productId);
+  const counted = serials.length ? serials.length : Math.floor(inp.qty) * mult;
+  if (!Number.isFinite(counted) || counted < 0) throw new Error("Count must be 0 or more");
+
+  const prev = sessionCount(d.db, session.id, p.id);
+  const mode: "set" | "add" = prev ? "add" : "set";
+  const oldQty = p.quantity;
+  const newQty = mode === "set" ? counted : oldQty + counted;
+  const newCounted = mode === "set" ? counted : prev!.counted + counted;
+  const warnings: string[] = [];
+  const changeIds: number[] = [];
+
+  if (p.serialized && serials.length) {
+    for (const s of serials) {
+      try {
+        await d.syncro.addSerial(p.id, s, { price_cost: p.price_cost, price_retail: p.price_retail });
+        changeIds.push(logChange(d.db, { session_id: session.id, product_id: p.id, kind: "serial", new_value: s }));
+      } catch (e) {
+        warnings.push(`Serial ${s} not added: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  // Serials may already have moved Syncro's count; only set the quantity if it isn't right yet.
+  const afterSerials = serials.length ? await refreshProduct(d.db, d.syncro, p.id) : p;
+  if (afterSerials.quantity !== newQty) {
+    const updated = await d.syncro.setQuantity(p.id, newQty);
+    upsertProduct(d.db, updated);
+  }
+  changeIds.push(
+    logChange(d.db, {
+      session_id: session.id,
+      product_id: p.id,
+      kind: "quantity",
+      old_value: oldQty,
+      new_value: newQty,
+      note: JSON.stringify({ mode, counted_before: prev?.counted ?? null, counted_after: newCounted }),
+    }),
+  );
+
+  tx(d.db, () => {
+    if (prev) d.db.prepare("UPDATE counts SET counted = ?, updated_at = ? WHERE session_id = ? AND product_id = ?").run(newCounted, now(), session.id, p.id);
+    else d.db.prepare("INSERT INTO counts (session_id, product_id, counted, qty_before, updated_at) VALUES (?, ?, ?, ?, ?)").run(session.id, p.id, newCounted, oldQty, now());
+  });
+
+  const loc = inp.location?.trim();
+  if (loc !== undefined) d.db.prepare("UPDATE sessions SET last_location = ? WHERE id = ?").run(loc ?? "", session.id);
+  if (loc && loc !== p.physical_location) {
+    try {
+      const u = await d.syncro.updateProduct(p.id, { physical_location: loc });
+      upsertProduct(d.db, u);
+      changeIds.push(logChange(d.db, { session_id: session.id, product_id: p.id, kind: "location", old_value: p.physical_location, new_value: loc }));
+    } catch (e) {
+      warnings.push(`Shelf location not saved: ${(e as Error).message}`);
+    }
+  }
+
+  return { product: view(d.db, getProduct(d.db, p.id)!, session.id), oldQty, newQty, mode, changeIds, warnings };
+}
+
+// ---------------- creating / linking products ----------------
+
+export interface CreateInput {
+  sessionId: number | null;
+  barcode?: string; // blank for "No barcode" items
+  name: string;
+  description?: string;
+  long_description?: string;
+  supplier: Supplier;
+  cost: number | null;
+  retail: number | null;
+  qty: number;
+  multiplier?: number;
+  location?: string;
+  image_url?: string | null;
+  target_stockcode?: string;
+  category?: string;
+  serialized?: boolean;
+  serials?: string[];
+  condition?: string;
+}
+
+export function vendorIdFor(cfg: Config, s: Supplier): number | null {
+  if (s === "target") return cfg.syncro.targetVendorId;
+  return cfg.syncro.suppliers.find((x) => x.key === s)?.vendorId ?? null;
+}
+
+export async function createProduct(d: Deps, inp: CreateInput): Promise<SaveResult> {
+  const name = inp.name.trim();
+  if (!name) throw new Error("Give the product a name");
+  if (inp.retail == null || !(inp.retail >= 0)) throw new Error("Enter a retail price (inc VAT)");
+  if (inp.barcode && findByBarcode(d.db, inp.barcode).some((p) => !p.disabled)) {
+    throw new Error("That barcode is already on a Syncro product. Scan it again to count it.");
+  }
+  const vendorId = vendorIdFor(d.cfg, inp.supplier);
+  const supplierName = d.cfg.syncro.suppliers.find((x) => x.key === inp.supplier)?.name ?? inp.supplier;
+  const fields: Record<string, unknown> = {
+    name,
+    description: (inp.description?.trim() || name).slice(0, 1000),
+    upc_code: inp.barcode?.trim() ?? "",
+    price_cost: inp.cost != null ? Math.round(inp.cost * 100) / 100 : 0,
+    price_retail: Math.round(inp.retail * 100) / 100,
+    maintain_stock: true,
+    taxable: true, // shop's normal (default) VAT rate, same as the feed's products
+    serialized: Boolean(inp.serialized),
+    condition: inp.condition ?? "New",
+    ...(inp.location ? { physical_location: inp.location } : {}),
+    ...(inp.category ? { product_category: inp.category } : {}),
+    ...(inp.long_description ? { long_description: inp.long_description } : {}),
+    ...(vendorId ? { vendor_ids: [vendorId] } : {}),
+  };
+  const created = await d.syncro.createProduct(fields);
+  upsertProduct(d.db, created);
+  const warnings: string[] = [];
+  if (!vendorId && inp.supplier !== "other") warnings.push(`${supplierName} has no Syncro vendor id in SUPPLIERS, so the vendor was left blank.`);
+  const changeIds = [logChange(d.db, { session_id: inp.sessionId, product_id: created.id, kind: "create", new_value: fields })];
+
+  if (vendorId && inp.target_stockcode) {
+    await d.syncro.addSku(created.id, vendorId, inp.target_stockcode).catch((e) => warnings.push(`Target code not stored as a vendor SKU: ${e.message}`));
+  }
+  if (inp.image_url) {
+    await d.syncro.addImageUrl(created.id, inp.image_url).catch((e) => warnings.push(`Photo not attached: ${e.message}`));
+  }
+  const fresh = await refreshProduct(d.db, d.syncro, created.id);
+  if (vendorId && !JSON.parse(fresh.vendor_ids || "[]").includes(vendorId)) {
+    warnings.push("Syncro didn't take the vendor. Set it on the product in Syncro.");
+  }
+
+  // Count it (a brand new product: the count is its quantity).
+  if (inp.sessionId) {
+    const r = await saveCount(d, {
+      sessionId: inp.sessionId,
+      productId: created.id,
+      qty: inp.qty,
+      multiplier: inp.multiplier,
+      location: inp.location,
+      serials: inp.serials,
+    });
+    d.db.prepare("UPDATE counts SET created_new = 1 WHERE session_id = ? AND product_id = ?").run(inp.sessionId, created.id);
+    return { ...r, changeIds: [...changeIds, ...r.changeIds], warnings: [...warnings, ...r.warnings] };
+  }
+  const q = Math.floor(inp.qty) * Math.max(1, Math.floor(inp.multiplier ?? 1));
+  if (q > 0) upsertProduct(d.db, await d.syncro.setQuantity(created.id, q));
+  return { product: view(d.db, getProduct(d.db, created.id)!, null), oldQty: 0, newQty: q, mode: "set", changeIds, warnings };
+}
+
+/** Put a barcode on an existing product (instead of creating a duplicate). */
+export async function setBarcode(d: Deps, sessionId: number | null, productId: number, barcode: string): Promise<ProductView> {
+  const p = await refreshProduct(d.db, d.syncro, productId);
+  const clash = findByBarcode(d.db, barcode).filter((x) => x.id !== productId && !x.disabled);
+  if (clash.length) throw new Error(`That barcode is already on "${clash[0].name}"`);
+  const u = await d.syncro.updateProduct(productId, { upc_code: barcode.trim() });
+  upsertProduct(d.db, u);
+  logChange(d.db, { session_id: sessionId, product_id: productId, kind: "upc", old_value: p.upc_raw, new_value: barcode.trim() });
+  return view(d.db, getProduct(d.db, productId)!, sessionId);
+}
+
+/**
+ * Same part from another supplier (different box barcode): scan it to the same Syncro product.
+ * Kept in this app, because Syncro holds one barcode per product.
+ */
+export function addAliasBarcode(d: Deps, sessionId: number | null, productId: number, barcode: string, supplier?: string): ProductView {
+  const p = getProduct(d.db, productId);
+  if (!p) throw new Error("Product not found");
+  const clash = findByBarcode(d.db, barcode).filter((x) => x.id !== productId && !x.disabled);
+  if (clash.length) throw new Error(`That barcode is already on "${clash[0].description || clash[0].name}"`);
+  if (!p.upc_raw.trim()) throw new Error("This product has no barcode yet: link it as its main barcode instead");
+  d.db
+    .prepare("INSERT OR REPLACE INTO barcode_aliases (barcode_key, barcode, product_id, supplier, at) VALUES (?, ?, ?, ?, ?)")
+    .run(barcodeKey(barcode), barcode.trim(), productId, supplier ?? null, now());
+  logChange(d.db, { session_id: sessionId, product_id: productId, kind: "alias", new_value: barcode.trim(), note: supplier });
+  return view(d.db, p, sessionId);
+}
+
+/** For items with no barcode: give the product a TM<id> code (only if it has none) so its label scans. */
+export async function ensureLabelCode(d: Deps, sessionId: number | null, productId: number): Promise<string> {
+  const p = await refreshProduct(d.db, d.syncro, productId);
+  if (p.upc_raw.trim()) return p.upc_raw.trim();
+  const code = generatedCode(productId);
+  await setBarcode(d, sessionId, productId, code);
+  return code;
+}
+
+/** Same barcode on several products: keep one, disable the rest and clear their barcode. */
+export async function disableDuplicates(d: Deps, sessionId: number | null, keepId: number, disableIds: number[]) {
+  const done: number[] = [];
+  for (const id of disableIds.filter((x) => x !== keepId)) {
+    const p = await refreshProduct(d.db, d.syncro, id);
+    const u = await d.syncro.updateProduct(id, { disabled: true, upc_code: "" });
+    upsertProduct(d.db, u);
+    logChange(d.db, {
+      session_id: sessionId,
+      product_id: id,
+      kind: "disable",
+      old_value: { disabled: Boolean(p.disabled), upc_code: p.upc_raw },
+      new_value: { disabled: true, upc_code: "" },
+      note: `Duplicate of #${keepId}`,
+    });
+    done.push(id);
+  }
+  return done;
+}
+
+// ---------------- not stock ----------------
+
+export function ignoreBarcode(db: DB, barcode: string, reason: string) {
+  db.prepare("INSERT INTO ignored (barcode_key, barcode, reason, at) VALUES (?, ?, ?, ?) ON CONFLICT(barcode_key) DO UPDATE SET reason = excluded.reason").run(
+    barcodeKey(barcode),
+    barcode.trim(),
+    reason || "Not stock",
+    now(),
+  );
+}
+export function unignoreBarcode(db: DB, barcode: string) {
+  db.prepare("DELETE FROM ignored WHERE barcode_key = ?").run(barcodeKey(barcode));
+}
+
+// ---------------- undo ----------------
+
+export async function undoChange(d: Deps, changeId: number): Promise<string> {
+  const c = d.db.prepare("SELECT * FROM changes WHERE id = ?").get(changeId) as
+    | { id: number; kind: string; product_id: number; session_id: number | null; old_value: string | null; new_value: string | null; note: string | null; undone_at: string | null }
+    | undefined;
+  if (!c) throw new Error("Change not found");
+  if (c.undone_at) return "Already undone";
+  const parse = (s: string | null) => {
+    try {
+      return s === null ? null : JSON.parse(s);
+    } catch {
+      return s;
+    }
+  };
+  let msg: string;
+  switch (c.kind) {
+    case "quantity": {
+      const old = Number(parse(c.old_value));
+      upsertProduct(d.db, await d.syncro.setQuantity(c.product_id, old));
+      const note = parse(c.note) as { counted_before: number | null } | null;
+      if (c.session_id) {
+        if (note?.counted_before == null) d.db.prepare("DELETE FROM counts WHERE session_id = ? AND product_id = ? AND created_new = 0").run(c.session_id, c.product_id);
+        else d.db.prepare("UPDATE counts SET counted = ? WHERE session_id = ? AND product_id = ?").run(note.counted_before, c.session_id, c.product_id);
+      }
+      msg = `Quantity put back to ${old}`;
+      break;
+    }
+    case "upc":
+      upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { upc_code: String(parse(c.old_value) ?? "") }));
+      msg = "Barcode put back";
+      break;
+    case "location":
+      upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { physical_location: String(parse(c.old_value) ?? "") }));
+      msg = "Shelf location put back";
+      break;
+    case "disable": {
+      const old = parse(c.old_value) as { disabled: boolean; upc_code: string };
+      upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { disabled: old.disabled, upc_code: old.upc_code }));
+      msg = "Product re-enabled with its barcode";
+      break;
+    }
+    case "create":
+      // Products with history can't be deleted safely; disable it instead.
+      upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { disabled: true }));
+      if (c.session_id) d.db.prepare("DELETE FROM counts WHERE session_id = ? AND product_id = ?").run(c.session_id, c.product_id);
+      msg = "New product disabled in Syncro (delete it there if you want it gone)";
+      break;
+    case "alias":
+      d.db.prepare("DELETE FROM barcode_aliases WHERE barcode_key = ?").run(barcodeKey(String(parse(c.new_value) ?? "")));
+      msg = "Extra barcode removed";
+      break;
+    case "serial":
+      throw new Error("Serials can't be removed from here. Remove it on the product in Syncro.");
+    default:
+      throw new Error(`Can't undo a ${c.kind} change from here`);
+  }
+  d.db.prepare("UPDATE changes SET undone_at = ? WHERE id = ?").run(now(), c.id);
+  return msg;
+}
+
+// ---------------- review ----------------
+
+export function review(db: DB, sessionId: number) {
+  const counted = db
+    .prepare(
+      `SELECT p.id, p.name, p.description, p.quantity, c.counted, c.qty_before, c.created_new, c.updated_at
+       FROM counts c JOIN products p ON p.id = c.product_id WHERE c.session_id = ? ORDER BY c.updated_at DESC`,
+    )
+    .all(sessionId) as { id: number; name: string; description: string; quantity: number; counted: number; qty_before: number; created_new: number; updated_at: string }[];
+  const unscanned = db
+    .prepare(
+      `SELECT id, name, description, quantity, physical_location FROM products
+       WHERE disabled = 0 AND maintain_stock = 1 AND quantity > 0
+         AND id NOT IN (SELECT product_id FROM counts WHERE session_id = ?)
+       ORDER BY physical_location, name`,
+    )
+    .all(sessionId);
+  const changes = db
+    .prepare(
+      `SELECT ch.id, ch.at, ch.kind, ch.product_id, ch.old_value, ch.new_value, ch.undone_at, p.name
+       FROM changes ch LEFT JOIN products p ON p.id = ch.product_id WHERE ch.session_id = ? ORDER BY ch.id DESC LIMIT 500`,
+    )
+    .all(sessionId);
+  return {
+    counted: counted.filter((c) => !c.created_new),
+    created: counted.filter((c) => c.created_new),
+    unscanned,
+    changes,
+  };
+}
+
+/** Sets the ticked products to 0. Only ever called from the review screen's button. */
+export async function zeroProducts(d: Deps, sessionId: number, ids: number[]) {
+  requireSession(d.db, sessionId);
+  const ok: number[] = [];
+  const failed: { id: number; error: string }[] = [];
+  for (const id of ids) {
+    try {
+      const p = await refreshProduct(d.db, d.syncro, id);
+      if (p.quantity !== 0) upsertProduct(d.db, await d.syncro.setQuantity(id, 0));
+      logChange(d.db, { session_id: sessionId, product_id: id, kind: "quantity", old_value: p.quantity, new_value: 0, note: JSON.stringify({ mode: "zero", counted_before: null }) });
+      d.db.prepare("INSERT OR REPLACE INTO counts (session_id, product_id, counted, qty_before, updated_at) VALUES (?, ?, 0, ?, ?)").run(sessionId, id, p.quantity, now());
+      ok.push(id);
+    } catch (e) {
+      failed.push({ id, error: (e as Error).message });
+    }
+  }
+  return { ok, failed };
+}

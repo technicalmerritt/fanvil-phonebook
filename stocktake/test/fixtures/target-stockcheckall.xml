@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<response>
+  <result>OK</result>
+  <responsedatetime>01/01/2021 12:00:00</responsedatetime>
+  <product>
+    <stockcode>AVAVE-GC551</stockcode>
+    <manupartcode>61GC5510A0AP</manupartcode>
+    <weight>0.511</weight>
+    <stock>39</stock>
+    <price>96.42</price>
+    <delivery1daycost>4.95</delivery1daycost>
+    <delivery2daycost>4.50</delivery2daycost>
+  </product>
+  <product>
+    <stockcode>PRINT-I9-9900K</stockcode>
+    <manupartcode>BX80684I99900K</manupartcode>
+    <weight>0.3</weight>
+    <stock>0</stock>
+    <price>389.00</price>
+    <delivery1daycost>4.95</delivery1daycost>
+    <delivery2daycost>4.50</delivery2daycost>
+  </product>
+  <totalprods>2</totalprods>
+</response>

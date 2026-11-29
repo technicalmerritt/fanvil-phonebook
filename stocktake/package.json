@@ -1,0 +1,37 @@
+{
+  "name": "tm-stocktake",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Technical Merritt stock take scanner and Syncro PO to Target basket service",
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "dev": "tsx watch src/server.ts",
+    "test": "vitest run",
+    "typecheck": "tsc",
+    "check": "tsx scripts/check.ts"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@hono/node-server": "^2.1.11",
+    "bwip-js": "^4.11.4",
+    "fast-xml-parser": "^5.12.1",
+    "hono": "^4.13.23",
+    "html5-qrcode": "^2.3.8",
+    "node-cron": "^4.6.0",
+    "nodemailer": "^10.6.1",
+    "selfsigned": "^5.5.0",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/node-cron": "^3.0.11",
+    "@types/nodemailer": "^8.0.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

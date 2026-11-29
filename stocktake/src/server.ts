@@ -1,0 +1,320 @@
+/**
+ * Web server: the scanner page, its JSON API, label pages, and the background schedules.
+ * Plain http on PORT (counter PC) and self-signed https on HTTPS_PORT (phones need https for the camera).
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import https from "node:https";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { Hono, type Context } from "hono";
+import { serve } from "@hono/node-server";
+import { getCookie, setCookie } from "hono/cookie";
+import cron from "node-cron";
+import { generate } from "selfsigned";
+import { loadConfig } from "./config.js";
+import { openDb, kvGet } from "./db.js";
+import { SyncroClient } from "./syncro.js";
+import { TargetClient } from "./target.js";
+import { barcodeProvider, readBoxPhoto } from "./lookup.js";
+import { duplicateCandidates, findTargetLocal, findTargetRemote, getProduct, loadFeedFile, searchProducts, snapshotTarget, syncProducts } from "./catalog.js";
+import * as st from "./stocktake.js";
+import { labelPage, LABEL_FORMATS, type LabelFormat } from "./labels.js";
+import { planBasket, pollBaskets, pollTracking, previewImport, importOrder, sendBasket } from "./basket.js";
+import { suggestRetail } from "./pricing.js";
+import { log } from "./log.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const cfg = loadConfig();
+const db = openDb(cfg.dbFile);
+const syncro = new SyncroClient(cfg.syncro.subdomain, cfg.syncro.token);
+const target = new TargetClient(cfg.target.account, cfg.target.securityCode, cfg.target.url);
+const deps: st.Deps = { db, cfg, syncro, target, barcode: barcodeProvider(cfg.barcode) };
+
+const app = new Hono();
+
+// ---------------- optional password ----------------
+const authToken = cfg.appPassword ? crypto.createHash("sha256").update(`tm-stocktake:${cfg.appPassword}`).digest("hex") : "";
+app.use("*", async (c, next) => {
+  if (!cfg.appPassword || c.req.path === "/healthz" || c.req.path === "/login") return next();
+  if (getCookie(c, "tmst") === authToken) return next();
+  if (c.req.path.startsWith("/api/")) return c.json({ error: "Log in first" }, 401);
+  return c.redirect("/login");
+});
+app.get("/login", (c) =>
+  c.html(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stock take</title>
+  <body style="font-family:system-ui;max-width:360px;margin:15vh auto;padding:16px">
+  <form method="post"><h2>Stock take</h2><input name="p" type="password" placeholder="Password" autofocus style="font-size:20px;width:100%;padding:10px">
+  <button style="font-size:20px;margin-top:12px;width:100%;padding:10px">Log in</button></form></body>`),
+);
+app.post("/login", async (c) => {
+  const body = await c.req.parseBody();
+  if (String(body.p ?? "") !== cfg.appPassword) return c.redirect("/login");
+  setCookie(c, "tmst", authToken, { httpOnly: true, sameSite: "Lax", maxAge: 60 * 60 * 24 * 365, path: "/" });
+  return c.redirect("/");
+});
+
+// ---------------- static ----------------
+const file = (p: string, type: string) => (c: Context) => c.body(fs.readFileSync(p), 200, { "Content-Type": type, "Cache-Control": "no-cache" });
+app.get("/healthz", (c) => c.text("ok"));
+app.get("/", file(path.join(ROOT, "public/index.html"), "text/html; charset=utf-8"));
+app.get("/app.js", file(path.join(ROOT, "public/app.js"), "text/javascript; charset=utf-8"));
+app.get("/app.css", file(path.join(ROOT, "public/app.css"), "text/css; charset=utf-8"));
+app.get("/vendor/html5-qrcode.min.js", file(path.join(ROOT, "node_modules/html5-qrcode/html5-qrcode.min.js"), "text/javascript"));
+
+// ---------------- helpers ----------------
+type Handler = (c: Context) => Promise<unknown> | unknown;
+const api = (fn: Handler) => async (c: Context) => {
+  try {
+    return c.json((await fn(c)) ?? { ok: true });
+  } catch (e) {
+    log.warn("api.error", { path: c.req.path, error: (e as Error).message });
+    return c.json({ error: (e as Error).message }, 400);
+  }
+};
+const body = async (c: Context) => ((await c.req.json().catch(() => ({}))) as Record<string, any>);
+const sessionId = () => {
+  const s = st.openSession(db);
+  if (!s) throw new Error("Start a stock take first");
+  return s.id;
+};
+const n = (v: unknown) => (v === "" || v === null || v === undefined ? null : Number(v));
+
+// ---------------- state ----------------
+app.get(
+  "/api/state",
+  api(() => {
+    const s = st.openSession(db);
+    const recent = s
+      ? db
+          .prepare(
+            `SELECT c.product_id AS id, p.name, p.description, c.counted, c.created_new, c.updated_at
+             FROM counts c JOIN products p ON p.id = c.product_id WHERE c.session_id = ? ORDER BY c.updated_at DESC LIMIT 40`,
+          )
+          .all(s.id)
+      : [];
+    const totals = s ? (db.prepare("SELECT COUNT(*) AS items, COALESCE(SUM(counted),0) AS units FROM counts WHERE session_id = ?").get(s.id) as any) : null;
+    return {
+      session: s ?? null,
+      totals,
+      recent,
+      suppliers: cfg.syncro.suppliers.map(({ key, name }) => ({ key, name })),
+      features: {
+        syncro: syncro.configured,
+        target: target.configured,
+        barcode: deps.barcode?.name ?? null,
+        ai: Boolean(cfg.ai.apiKey),
+      },
+      productsSyncedAt: kvGet(db, "products_synced_at"),
+      productCount: (db.prepare("SELECT COUNT(*) AS n FROM products").get() as any).n,
+      httpsPort: cfg.httpsPort,
+      labelFormats: Object.entries(LABEL_FORMATS).map(([k, v]) => ({ key: k, name: v.name })),
+    };
+  }),
+);
+
+app.post("/api/session/start", api(async (c) => st.startSession(db, (await body(c)).name)));
+app.post("/api/session/finish", api(() => (st.finishSession(db, sessionId()), { ok: true })));
+
+// ---------------- scanning ----------------
+app.post("/api/scan", api(async (c) => st.resolveScan(deps, String((await body(c)).code ?? ""), st.openSession(db)?.id)));
+app.get("/api/search", api((c) => searchProducts(db, c.req.query("q") ?? "").map((p) => st.view(db, p, st.openSession(db)?.id))));
+app.get("/api/product/:id", api((c) => {
+  const p = getProduct(db, Number(c.req.param("id")));
+  if (!p) throw new Error("Not found");
+  return st.view(db, p, st.openSession(db)?.id);
+}));
+
+app.post(
+  "/api/save",
+  api(async (c) => {
+    const b = await body(c);
+    return st.saveCount(deps, {
+      sessionId: sessionId(),
+      productId: Number(b.productId),
+      qty: Number(b.qty ?? 1),
+      multiplier: Number(b.multiplier ?? 1),
+      location: typeof b.location === "string" ? b.location : undefined,
+      serials: Array.isArray(b.serials) ? b.serials.map(String) : undefined,
+    });
+  }),
+);
+
+app.post(
+  "/api/create",
+  api(async (c) => {
+    const b = await body(c);
+    return st.createProduct(deps, {
+      sessionId: st.openSession(db)?.id ?? null,
+      barcode: b.barcode ? String(b.barcode) : undefined,
+      name: String(b.name ?? ""),
+      description: b.description ? String(b.description) : undefined,
+      long_description: b.long_description ? String(b.long_description) : undefined,
+      supplier: String(b.supplier ?? "other"),
+      cost: n(b.cost),
+      retail: n(b.retail),
+      qty: Number(b.qty ?? 1),
+      multiplier: Number(b.multiplier ?? 1),
+      location: b.location ? String(b.location) : undefined,
+      image_url: b.image_url ? String(b.image_url) : null,
+      target_stockcode: b.target_stockcode ? String(b.target_stockcode) : undefined,
+      category: b.category ? String(b.category) : undefined,
+      serialized: Boolean(b.serialized),
+      serials: Array.isArray(b.serials) ? b.serials.map(String) : undefined,
+      condition: b.condition ? String(b.condition) : undefined,
+    });
+  }),
+);
+
+app.post("/api/duplicates-check", api(async (c) => {
+  const b = await body(c);
+  return duplicateCandidates(db, { name: b.name, description: b.description, mpc: b.mpc, stockcode: b.stockcode }).map((p) => st.view(db, p, st.openSession(db)?.id, p.reason));
+}));
+app.post("/api/link", api(async (c) => {
+  const b = await body(c);
+  return st.setBarcode(deps, st.openSession(db)?.id ?? null, Number(b.productId), String(b.barcode ?? ""));
+}));
+app.post("/api/alias", api(async (c) => {
+  const b = await body(c);
+  return st.addAliasBarcode(deps, st.openSession(db)?.id ?? null, Number(b.productId), String(b.barcode ?? ""), b.supplier ? String(b.supplier) : undefined);
+}));
+app.post("/api/disable-duplicates", api(async (c) => {
+  const b = await body(c);
+  return { disabled: await st.disableDuplicates(deps, st.openSession(db)?.id ?? null, Number(b.keepId), (b.disableIds ?? []).map(Number)) };
+}));
+app.post("/api/ignore", api(async (c) => {
+  const b = await body(c);
+  st.ignoreBarcode(db, String(b.barcode ?? ""), String(b.reason ?? "Not stock"));
+}));
+app.post("/api/unignore", api(async (c) => st.unignoreBarcode(db, String((await body(c)).barcode ?? ""))));
+app.post("/api/undo", api(async (c) => ({ message: await st.undoChange(deps, Number((await body(c)).changeId)) })));
+app.post("/api/price", api(async (c) => ({ retail: suggestRetail(n((await body(c)).cost), cfg.pricing) })));
+
+/** Box photo -> AI reads it -> try Target by part code -> duplicate check. */
+app.post(
+  "/api/photo",
+  api(async (c) => {
+    const form = await c.req.parseBody();
+    const f = form.photo as File | undefined;
+    if (!f || typeof f === "string") throw new Error("No photo received");
+    if (f.size > 8 * 1024 * 1024) throw new Error("Photo too large (8MB max)");
+    const buf = Buffer.from(await f.arrayBuffer());
+    const read = await readBoxPhoto(cfg.ai, { base64: buf.toString("base64"), mediaType: f.type || "image/jpeg" });
+    let targetHit = null;
+    for (const term of [read.part_code, read.barcode_digits].filter((x) => x && x.length >= 4)) {
+      targetHit = findTargetLocal(db, term) ?? (target.configured ? await findTargetRemote(db, target, term).catch(() => undefined) : undefined) ?? null;
+      if (targetHit) break;
+    }
+    const matches = duplicateCandidates(db, { name: read.syncro_name, description: read.description, mpc: read.part_code, stockcode: targetHit?.stockcode })
+      .map((p) => st.view(db, p, st.openSession(db)?.id, p.reason));
+    return {
+      read,
+      target: targetHit
+        ? { ...targetHit, suggested_retail: suggestRetail(targetHit.cost_ex_vat, cfg.pricing) }
+        : null,
+      matches,
+    };
+  }),
+);
+
+// ---------------- labels ----------------
+app.post("/api/label-code", api(async (c) => ({ code: await st.ensureLabelCode(deps, st.openSession(db)?.id ?? null, Number((await body(c)).productId)) })));
+app.get("/labels", (c) => {
+  const ids = (c.req.query("ids") ?? "").split(",").map(Number).filter(Boolean);
+  const items = ids
+    .map((id) => getProduct(db, id))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p && p.upc_raw.trim()))
+    .map((p) => ({ code: p.upc_raw.trim(), name: p.description && p.description.length < 60 ? p.description : p.name, price: p.price_retail }));
+  if (!items.length) return c.text("No products with a barcode to print", 400);
+  const fmt = (c.req.query("format") ?? "62x29") as LabelFormat;
+  return c.html(labelPage(items, fmt in LABEL_FORMATS ? fmt : "62x29", { copies: Number(c.req.query("copies") ?? 1), skip: Number(c.req.query("skip") ?? 0) }));
+});
+
+// ---------------- review ----------------
+app.get("/api/review", api(() => st.review(db, sessionId())));
+app.post("/api/zero", api(async (c) => st.zeroProducts(deps, sessionId(), ((await body(c)).ids ?? []).map(Number))));
+
+// ---------------- sync ----------------
+let syncing: Promise<number> | null = null;
+const runProductSync = () => (syncing ??= syncProducts(db, syncro).finally(() => (syncing = null)));
+app.post("/api/sync/products", api(async () => ({ products: await runProductSync() })));
+app.post("/api/sync/target", api(async () => ({ products: await snapshotTarget(db, target), feed: loadFeedFile(db, cfg.target.feedFile) })));
+
+// ---------------- part 2 ----------------
+app.get("/api/baskets", api(() => db.prepare("SELECT po_id, po_number, state, target_ref, sent_at, warnings, last_status, last_checked_at, dispatched_at FROM baskets ORDER BY sent_at DESC LIMIT 50").all()));
+app.get("/api/baskets/:id/raw", api((c) => db.prepare("SELECT request_xml, response_xml FROM baskets WHERE po_id = ?").get(Number(c.req.param("id")))));
+app.post("/api/baskets/poll", api(async () => ({ baskets: await pollBaskets(deps), tracking: await pollTracking(deps) })));
+app.post("/api/baskets/preview", api(async (c) => {
+  const po = await syncro.getPurchaseOrder(Number((await body(c)).poId));
+  const plan = await planBasket(deps, po);
+  return { po: { id: po.id, number: po.number, status: po.status, vendor_id: po.vendor_id }, ...plan, xml: plan.toSend.length ? target.orderXml(String(po.number ?? po.id), plan.toSend).replace(/<securitycode>.*<\/securitycode>/, "<securitycode>***</securitycode>") : null };
+}));
+app.post("/api/baskets/send", api(async (c) => {
+  const id = Number((await body(c)).poId);
+  const po = await syncro.getPurchaseOrder(id);
+  if (po.status !== "open" || Number(po.vendor_id) !== cfg.syncro.targetVendorId) throw new Error("Only open Target POs can be sent");
+  return sendBasket(deps, id);
+}));
+app.get("/api/target/order/:n", api(async (c) => previewImport(deps, c.req.param("n") ?? "")));
+app.post("/api/target/import", api(async (c) => importOrder(deps, String((await body(c)).orderNumber ?? ""))));
+
+// ---------------- schedules ----------------
+const safe = (name: string, fn: () => Promise<unknown>) => async () => {
+  try {
+    const r = await fn();
+    log.info(`job.${name}`, { result: typeof r === "number" ? r : Array.isArray(r) ? r.length : undefined });
+  } catch (e) {
+    log.error(`job.${name}.failed`, { error: (e as Error).message });
+  }
+};
+const opts = { timezone: cfg.tz };
+if (syncro.configured) {
+  cron.schedule(`17 */${Math.max(1, Math.round(cfg.syncro.refreshMinutes / 60))} * * *`, safe("products", runProductSync), opts);
+  if (!kvGet(db, "products_synced_at")) setTimeout(safe("products_first", runProductSync), 2000);
+}
+if (target.configured) {
+  cron.schedule(`5 ${cfg.target.snapshotHour} * * *`, safe("target_snapshot", () => snapshotTarget(db, target)), opts);
+  if (!kvGet(db, "target_snapshot_at")) setTimeout(safe("target_first", () => snapshotTarget(db, target)), 20000);
+}
+if (cfg.target.feedFile) {
+  cron.schedule(`35 */6 * * *`, safe("feed_file", async () => loadFeedFile(db, cfg.target.feedFile)), opts);
+  setTimeout(safe("feed_file_first", async () => loadFeedFile(db, cfg.target.feedFile)), 5000);
+}
+cron.schedule(`*/${Math.max(1, cfg.basket.pollMinutes)} * * * *`, safe("baskets", () => pollBaskets(deps)), opts);
+cron.schedule(`11 ${cfg.basket.trackingHours} * * *`, safe("tracking", () => pollTracking(deps)), opts);
+
+// ---------------- listen ----------------
+serve({ fetch: app.fetch, port: cfg.port }, (i) => log.info("listening", { http: i.port }));
+
+async function startHttps() {
+  if (!cfg.httpsPort) return;
+  const keyFile = path.join(cfg.dataDir, "tls-key.pem");
+  const certFile = path.join(cfg.dataDir, "tls-cert.pem");
+  if (!fs.existsSync(keyFile) || !fs.existsSync(certFile)) {
+    const host = os.hostname();
+    const ips = Object.values(os.networkInterfaces()).flat().filter((x) => x && x.family === "IPv4").map((x) => x!.address);
+    const extra = (process.env.TLS_HOSTS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const pems = await generate([{ name: "commonName", value: "tm-stocktake" }], {
+      notAfterDate: new Date(Date.now() + 10 * 365 * 864e5),
+      extensions: [
+        {
+          name: "subjectAltName",
+          altNames: [
+            { type: 2, value: "localhost" },
+            { type: 2, value: host },
+            ...extra.map((h) => (/^\d+\.\d+\.\d+\.\d+$/.test(h) ? { type: 7, ip: h } : { type: 2, value: h })),
+            ...ips.map((ip) => ({ type: 7, ip })),
+          ],
+        },
+      ],
+    } as any);
+    fs.writeFileSync(keyFile, pems.private, { mode: 0o600 });
+    fs.writeFileSync(certFile, pems.cert);
+  }
+  serve(
+    { fetch: app.fetch, port: cfg.httpsPort, createServer: https.createServer, serverOptions: { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) } },
+    (i) => log.info("listening", { https: i.port }),
+  );
+}
+startHttps().catch((e) => log.error("https.failed", { error: (e as Error).message }));

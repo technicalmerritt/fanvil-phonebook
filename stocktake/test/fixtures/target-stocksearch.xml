@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<response>
+  <result>OK</result>
+  <responsedatetime>01/01/2021 12:00:00</responsedatetime>
+  <product>
+    <stockcode>PRINT-I9-9900K</stockcode>
+    <description>Intel Core i9 9900K Coffee Lake CPU</description>
+    <extendeddescription>&lt;p&gt;8 cores&lt;/p&gt;</extendeddescription>
+    <overview>8 Core, 3.6GHz</overview>
+    <imageurl>https://pictureserver.co.uk/std/PRINT-I9-9900K.jpg</imageurl>
+    <thumbnailurl>https://pictureserver.co.uk/th/PRINT-I9-9900K.jpg</thumbnailurl>
+    <largeimageurl>https://pictureserver.co.uk/lg/PRINT-I9-9900K.jpg</largeimageurl>
+    <manufacturer>Intel</manufacturer>
+    <manupartcode>BX80684I99900K</manupartcode>
+    <weight>0.3</weight>
+    <stock>12</stock>
+    <price>379.00</price>
+    <category>PRIN</category>
+    <ean>5032037141327</ean>
+    <delivery1daycost>4.95</delivery1daycost>
+    <delivery2daycost>4.50</delivery2daycost>
+    <warrantydescription>3 Year RTB</warrantydescription>
+  </product>
+  <totalprods>1</totalprods>
+</response>

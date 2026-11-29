@@ -1,0 +1,32 @@
+# TrueNAS SCALE: Apps > Discover Apps > Custom App > Install via YAML. Paste this, fill in the values.
+# The dataset path must exist first (see README step 2).
+services:
+  stocktake:
+    build: .
+    image: tm-stocktake:latest
+    container_name: tm-stocktake
+    restart: unless-stopped
+    ports:
+      - "3000:3000"   # counter PC: http://<truenas-ip>:3000
+      - "3443:3443"   # phones (camera needs https): https://<truenas-ip>:3443
+    environment:
+      TZ: Europe/London
+      SYNCRO_SUBDOMAIN: technicalmerritt
+      SYNCRO_API_TOKEN: "paste-token-here"
+      TARGET_ACCOUNT: "paste-account-code"
+      TARGET_SECURITY_CODE: "paste-xml-security-code"
+      SUPPLIERS: "Target:612345,TechPoint:732067,Replacebase:426311,MobileSentrix:,Other:"
+      BARCODE_PROVIDER: upcitemdb
+      BARCODE_API_KEY: ""
+      ANTHROPIC_API_KEY: ""
+      TLS_HOSTS: "192.168.1.10"   # your TrueNAS IP
+      APP_PASSWORD: ""
+      BASKET_ENABLED: "false"
+      TRACKING_ENABLED: "false"
+      SMTP_USER: ""
+      SMTP_PASS: ""
+      MAIL_TO: ""
+      # TARGET_FEED_FILE: /feed/target.csv
+    volumes:
+      - /mnt/tank/apps/stocktake:/data
+      # - /mnt/tank/apps/target-feed:/feed:ro   # the feed project's folder, if it keeps the Target file

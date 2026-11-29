@@ -1,0 +1,180 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { openDb, type DB } from "../src/db.js";
+import { loadConfig } from "../src/config.js";
+import { barcodeKey, codeKey, duplicateCandidates, findByBarcode, syncProducts, upsertTarget } from "../src/catalog.js";
+import * as st from "../src/stocktake.js";
+import { fakeProduct, fakeSyncro } from "./fake.js";
+
+let db: DB;
+let syncro: ReturnType<typeof fakeSyncro>;
+let deps: st.Deps;
+const cfg = loadConfig();
+
+const targetOff = { configured: false } as any;
+
+beforeEach(async () => {
+  db = openDb(":memory:");
+  syncro = fakeSyncro([
+    fakeProduct(1, { name: "43667", description: "Verbatim DVD+R DL 25 Pack", upc_code: "23942436676", quantity: 0 }),
+    fakeProduct(2, { name: "USBM-USBF-5M-3.0", description: "Prevo USB 3.0 Extension Cable 5M", upc_code: "5053118095531 ", quantity: 4 }),
+    fakeProduct(3, { name: "Dup A", description: "Duplicate one", upc_code: "111222333" }),
+    fakeProduct(4, { name: "Dup B", description: "Duplicate two", upc_code: "111222333 " }),
+    fakeProduct(5, { name: "Z890 UD WIFI6E", description: "Gigabyte Z890 UD WIFI6E Motherboard", upc_code: "", quantity: 2 }),
+    fakeProduct(6, { name: "Laptop", description: "Refurb laptop", upc_code: "LAP1", serialized: true, quantity: 0 }),
+  ]);
+  await syncProducts(db, syncro as any);
+  deps = { db, cfg, syncro: syncro as any, target: targetOff, barcode: null };
+});
+
+describe("barcode matching", () => {
+  it("ignores leading zeros, spaces and non-breaking spaces", () => {
+    expect(barcodeKey(" 023942436676 ")).toBe("23942436676");
+    expect(barcodeKey("5053118095531 ")).toBe("5053118095531");
+    expect(barcodeKey("tm123")).toBe("TM123");
+    expect(codeKey("Z890 UD-WIFI6E")).toBe("z890udwifi6e");
+  });
+  it("finds products scanned as EAN-13 when Syncro holds the 12-digit UPC", () => {
+    expect(findByBarcode(db, "0023942436676").map((p) => p.id)).toEqual([1]);
+    expect(findByBarcode(db, "5053118095531").map((p) => p.id)).toEqual([2]);
+  });
+});
+
+describe("scanning", () => {
+  it("found / multiple / not found", async () => {
+    expect((await st.resolveScan(deps, "23942436676")).kind).toBe("found");
+    const m = await st.resolveScan(deps, "111222333");
+    expect(m.kind).toBe("multiple");
+    const n = await st.resolveScan(deps, "999999999");
+    expect(n.kind).toBe("new");
+  });
+  it("uses Target data for an unknown barcode, with the feed's naming and suggested price", async () => {
+    upsertTarget(db, { stockcode: "CBPRE-USBC1", manupartcode: "USBC-1M", ean: "5053118000001", description: "Prevo USB-C cable 1m", price: 2.3, stock: 40 });
+    const r = await st.resolveScan(deps, "5053118000001");
+    expect(r.kind).toBe("new");
+    if (r.kind !== "new") return;
+    expect(r.prefill.source).toBe("target");
+    expect(r.prefill.name).toBe("USBC-1M");
+    expect(r.prefill.supplier).toBe("target");
+    expect(r.prefill.retail).toBe(7.99); // 2.30 x 2.5 x 1.2 = 6.90 -> minimum 7.99
+  });
+  it("skips barcodes marked as not stock", async () => {
+    st.ignoreBarcode(db, "4000000000001", "Customer item");
+    expect((await st.resolveScan(deps, "4000000000001")).kind).toBe("ignored");
+  });
+});
+
+describe("count session rules", () => {
+  it("first save sets, later saves add", async () => {
+    const s = st.startSession(db, "Test");
+    const a = await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 3 });
+    expect([a.mode, a.oldQty, a.newQty]).toEqual(["set", 4, 3]);
+    const b = await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1 });
+    expect([b.mode, b.newQty]).toEqual(["add", 4]);
+    const c = await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 2, multiplier: 5 });
+    expect(c.newQty).toBe(14);
+    expect(syncro.data.get(2)!.quantity).toBe(14);
+    expect(st.sessionCount(db, s.id, 2)!.counted).toBe(14);
+  });
+
+  it("never touches the notes field (the Target feed owns it)", async () => {
+    const s = st.startSession(db);
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1, location: "Wall A" });
+    for (const c of syncro.calls.filter((c) => c.op === "update")) expect(Object.keys(c.body as object)).not.toContain("notes");
+    expect(syncro.data.get(2)!.physical_location).toBe("Wall A");
+  });
+
+  it("undo puts the quantity and the session count back", async () => {
+    const s = st.startSession(db);
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 3 });
+    const b = await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 2 });
+    const qtyChange = b.changeIds[b.changeIds.length - 1];
+    await st.undoChange(deps, qtyChange);
+    expect(syncro.data.get(2)!.quantity).toBe(3);
+    expect(st.sessionCount(db, s.id, 2)!.counted).toBe(3);
+  });
+
+  it("serialised products count one per serial", async () => {
+    const s = st.startSession(db);
+    const r = await st.saveCount(deps, { sessionId: s.id, productId: 6, qty: 99, serials: ["SN1", "SN2"] });
+    expect(r.newQty).toBe(2);
+    expect(syncro.calls.filter((c) => c.op === "serial").map((c) => c.body)).toEqual(["SN1", "SN2"]);
+  });
+
+  it("refuses to save into a finished session", async () => {
+    const s = st.startSession(db);
+    st.finishSession(db, s.id);
+    await expect(st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1 })).rejects.toThrow(/finished/);
+  });
+});
+
+describe("new products", () => {
+  it("creates with barcode, stock tracking, vendor and count", async () => {
+    const s = st.startSession(db);
+    const r = await st.createProduct(deps, {
+      sessionId: s.id, barcode: "5050000000009", name: "Test cable", description: "A cable", supplier: "techpoint",
+      cost: 1.5, retail: 7.99, qty: 3, target_stockcode: undefined,
+    });
+    const created = syncro.calls.find((c) => c.op === "create")!.body as Record<string, unknown>;
+    expect(created).toMatchObject({ upc_code: "5050000000009", maintain_stock: true, taxable: true, vendor_ids: [732067] });
+    expect(r.newQty).toBe(3);
+    expect(st.review(db, s.id).created.map((c) => c.id)).toEqual([r.product.id]);
+  });
+  it("leaves the vendor blank (with a warning) for a supplier with no vendor id", async () => {
+    const r = await st.createProduct(deps, { sessionId: null, barcode: "5050000000016", name: "Screen", supplier: "mobilesentrix", cost: 20, retail: 59.99, qty: 1 });
+    expect(r.warnings.join(" ")).toMatch(/MobileSentrix/);
+  });
+  it("won't create a second product with a barcode already in Syncro", async () => {
+    await expect(st.createProduct(deps, { sessionId: null, barcode: "23942436676", name: "x", supplier: "other", cost: 1, retail: 2, qty: 1 })).rejects.toThrow(/already/);
+  });
+  it("suggests an existing product with the same part code instead of a duplicate", () => {
+    const m = duplicateCandidates(db, { name: "Z890 UD WIFI6E", mpc: "Z890 UD WIFI6E" });
+    expect(m[0].id).toBe(5);
+  });
+  it("gives a no-barcode product a TM code for its label", async () => {
+    const code = await st.ensureLabelCode(deps, null, 5);
+    expect(code).toBe("TM5");
+    expect(findByBarcode(db, "tm5").map((p) => p.id)).toEqual([5]);
+  });
+});
+
+describe("duplicates and review", () => {
+  it("switching off duplicates clears their barcode, and undo restores it", async () => {
+    await st.disableDuplicates(deps, null, 3, [4]);
+    expect(syncro.data.get(4)).toMatchObject({ disabled: true, upc_code: "" });
+    const ch = db.prepare("SELECT id FROM changes WHERE kind = 'disable'").get() as { id: number };
+    await st.undoChange(deps, ch.id);
+    expect(syncro.data.get(4)).toMatchObject({ disabled: false, upc_code: "111222333 " });
+  });
+
+  it("lists unscanned in-stock products and only zeroes the ticked ones", async () => {
+    const s = st.startSession(db);
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1 });
+    const before = st.review(db, s.id).unscanned.map((p: any) => p.id);
+    expect(before).toEqual([5]); // product 2 counted; 5 has stock 2 and wasn't scanned
+    await st.zeroProducts(deps, s.id, [5]);
+    expect(syncro.data.get(5)!.quantity).toBe(0);
+    expect(st.review(db, s.id).unscanned).toEqual([]);
+  });
+});
+
+describe("same part from another supplier", () => {
+  it("an extra barcode scans to the same product, can't be created twice, and undo removes it", async () => {
+    st.addAliasBarcode(deps, null, 2, "0888000111222", "mobilesentrix");
+    const r = await st.resolveScan(deps, "888000111222");
+    expect(r.kind === "found" && r.product.id).toBe(2);
+    if (r.kind === "found") expect(r.product.extra_barcodes).toBe(1);
+    await expect(st.createProduct(deps, { sessionId: null, barcode: "888000111222", name: "x", supplier: "other", cost: 1, retail: 2, qty: 1 })).rejects.toThrow(/already/);
+    expect(() => st.addAliasBarcode(deps, null, 1, "888000111222")).toThrow(/already/);
+    const ch = db.prepare("SELECT id FROM changes WHERE kind = 'alias'").get() as { id: number };
+    await st.undoChange(deps, ch.id);
+    expect((await st.resolveScan(deps, "888000111222")).kind).toBe("new");
+  });
+  it("counts from either barcode add up on the one product", async () => {
+    st.addAliasBarcode(deps, null, 2, "888000111222");
+    const s = st.startSession(db);
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 2 }); // Replacebase box
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1 }); // MobileSentrix box
+    expect(syncro.data.get(2)!.quantity).toBe(3);
+  });
+});
+
