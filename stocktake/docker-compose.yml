@@ -2,8 +2,8 @@
 # The dataset path must exist first (see README step 2).
 services:
   stocktake:
-    build: .
-    image: tm-stocktake:latest
+    image: tm-stocktake:latest   # built in the TrueNAS shell first (README step 4)
+    pull_policy: never
     container_name: tm-stocktake
     restart: unless-stopped
     ports:
