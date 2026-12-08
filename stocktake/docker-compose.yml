@@ -28,5 +28,5 @@ services:
       MAIL_TO: ""
       # TARGET_FEED_FILE: /feed/target.csv
     volumes:
-      - /mnt/tank/apps/stocktake:/data
-      # - /mnt/tank/apps/target-feed:/feed:ro   # the feed project's folder, if it keeps the Target file
+      - /mnt/TMstorage/Apps/Stocktake:/data
+      # - /mnt/TMstorage/Apps/target-feed:/feed:ro   # the feed project's folder, if it keeps the Target file

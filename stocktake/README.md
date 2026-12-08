@@ -56,12 +56,12 @@ Nothing is written to Syncro unless you tap a button, and every change is logged
 TrueNAS → **Datasets** → pick your pool → **Add Dataset** → name it `stocktake`. Then **Edit Permissions** and set the owner to user ID **1000**. The app keeps its database, log of changes and https certificate there.
 
 ### 3. Copy this folder onto the TrueNAS box
-For example to `/mnt/tank/apps/stocktake-src`. From Windows, use the SMB share. Or use the TrueNAS shell: `git clone` this repo, then `cd` into `stocktake`.
+For example to `/mnt/TMstorage/Apps/stocktake-src`. From Windows, use the SMB share. Or use the TrueNAS shell: `git clone` this repo, then `cd` into `stocktake`.
 
 ### 4. Build it
 TrueNAS → **System → Shell**:
 ```bash
-cd /mnt/tank/apps/stocktake-src
+cd /mnt/TMstorage/Apps/stocktake-src
 docker build -t tm-stocktake:latest .
 ```
 This takes a few minutes the first time.
