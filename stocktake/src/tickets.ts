@@ -34,6 +34,7 @@ export interface Brand {
   tagline: string;
   contact: string; // phone / web line in the footer
   promise: string; // trust line, e.g. "Set up free in store · Local support"
+  extras: string; // the "ask about accessories" bar, on tickets that have it switched on
   primary: string; // header band and price
   accent: string; // flags, ticks, add-on box
   logo: boolean; // show the Syncro account logo
@@ -43,6 +44,7 @@ export const DEFAULT_BRAND: Brand = {
   tagline: "Computer Services",
   contact: "",
   promise: "Checked and set up by us · Local help after you buy",
+  extras: "Optional accessories: add a bag, mouse or USB stick – ask about bundle deals",
   primary: "#193660", // navy and orange from the shop logo
   accent: "#ff6600",
   logo: true,
@@ -65,6 +67,7 @@ export function saveBrand(db: DB, b: Partial<Brand>): Brand {
     tagline: b.tagline !== undefined ? text(b.tagline, 80) : cur.tagline,
     contact: b.contact !== undefined ? text(b.contact, 80) : cur.contact,
     promise: b.promise !== undefined ? text(b.promise, 90) : cur.promise,
+    extras: b.extras !== undefined ? text(b.extras, 110) : cur.extras,
     primary: b.primary !== undefined ? hex(b.primary, "") : cur.primary,
     accent: b.accent !== undefined ? hex(b.accent, "") : cur.accent,
     logo: b.logo !== undefined ? Boolean(b.logo) : cur.logo,
@@ -125,6 +128,8 @@ export interface TicketData {
   bullets: string[];
   flag: string; // short ribbon: "New in", "Refurbished", "Offer"...
   was: number | null; // old price, shown struck through when higher than the price now
+  code?: string; // maker's part code / model number, printed small under the name
+  extras?: boolean; // show the "ask about accessories" bar
   addons: number[]; // Syncro product ids from the add-on list
 }
 export interface TicketRow {
@@ -173,8 +178,17 @@ function cleanData(d: Partial<TicketData> | undefined, fallback: TicketData): Ti
     bullets: (Array.isArray(d.bullets) ? d.bullets : fallback.bullets).map((b) => text(b, 80)).filter(Boolean).slice(0, 8),
     flag: text(d.flag ?? "", 18),
     was: was !== null && Number.isFinite(was) && was > 0 ? was : null,
+    code: text(d.code ?? fallback.code ?? "", 30),
+    extras: Boolean(d.extras ?? fallback.extras ?? false),
     addons: (Array.isArray(d.addons) ? d.addons : fallback.addons).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 6),
   };
+}
+
+const COMPUTER = /laptop|notebook|desktop|\bpcs?\b|computer|tower|all-in-one|chromebook|macbook|imac|tablet|ipad/i;
+/** The Syncro name is the maker's part code for products that came from the supplier feed ("83A100H9UK"). */
+export function partCode(name: string, headline: string): string {
+  const n = name.trim();
+  return n !== headline.trim() && /^[A-Z0-9][A-Z0-9./-]{3,29}$/i.test(n) && /\d/.test(n) && /[a-z]/i.test(n) ? n.toUpperCase() : "";
 }
 
 /** First draft for a product: Syncro's wording first, the supplier's (Target) where Syncro has little. */
@@ -193,6 +207,8 @@ export function draftTicket(db: DB, p: ProductRow, live?: SyncroProduct): Ticket
     bullets,
     flag: /refurb|used|pre-?owned|grade/i.test(`${condition} ${p.name} ${p.description}`) ? "Refurbished" : "",
     was: null,
+    code: partCode(p.name, headline),
+    extras: COMPUTER.test(` ${p.product_category ?? ""} ${p.name} ${p.description} `),
     addons: suggestAddOns(p, getAddOns(db)).slice(0, 3),
   };
 }
@@ -340,10 +356,34 @@ export const inkOn = (colour: string): "#000000" | "#ffffff" => (contrast(colour
 /** The brand colour if it is dark enough to read as text on white (7:1), otherwise black. */
 export const textOnWhite = (colour: string) => (contrast(colour, "#ffffff") >= 7 ? colour : "#000000");
 
-/** "16GB: Memory" prints as a bold fact with a smaller line under it. */
+/** Line icons (24 x 24, drawn in the text colour) so a customer can find "screen" or "memory" at a glance. */
+const ICONS: [RegExp, string][] = [
+  [/warrant|guarantee|antivirus|protect/, '<path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'],
+  [/battery|mah\b/, '<rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 11v2M6 10v4M10 10v4"/>'],
+  [/rtx|gtx|radeon|graphics|gpu|geforce/, '<rect x="2" y="6" width="20" height="12" rx="1.5"/><circle cx="9" cy="12" r="3"/><path d="M15.5 10h3.5M15.5 14h3.5"/>'],
+  [/processor|cpu|intel|ryzen|core i\d|\bi[3579]\b|celeron|pentium|snapdragon|apple m\d|ghz|\bcores?\b/, '<rect x="6" y="6" width="12" height="12" rx="1"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>'],
+  [/\bram\b|memory|ddr/, '<rect x="2" y="6" width="20" height="10" rx="1"/><path d="M6 16v3M10 16v3M14 16v3M18 16v3M6 9.5h2v3H6zM11 9.5h2v3h-2zM16 9.5h2v3h-2z"/>'],
+  [/ssd|hdd|nvme|emmc|storage|hard drive|\d\s?tb\b/, '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/>'],
+  [/usb|hdmi|\bports?\b|thunderbolt|displayport|type-c|vga|jack|charg|magsafe/, '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/>'],
+  [/display|screen|monitor|inch|\d(?:\.\d)?\s?(?:"|”|in\b)|\d\s?hz|full hd|fhd|\bhd\b|\b[48]k\b|qhd|uhd|\bips\b|oled|resolution|\d{3,4}\s?x\s?\d{3,4}|nits|touch/, '<rect x="2" y="4" width="20" height="13" rx="1.5"/><path d="M8 21h8M12 17v4"/>'],
+  [/wi-?fi|wireless|bluetooth|\b[45]g\b|lte|network|ethernet|wlan/, '<path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/>'],
+  [/windows|macos|chrome ?os|android|\bios\b|linux|office|software/, '<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M12 3v18M3 12h18"/>'],
+  [/camera|webcam|megapixel|\d\s?mp\b/, '<path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/>'],
+  [/speaker|audio|sound|headphone|headset|\bmic|noise/, '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><rect x="2" y="14" width="5" height="7" rx="1.5"/><rect x="17" y="14" width="5" height="7" rx="1.5"/>'],
+];
+const TICK = '<circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/>';
+export const iconFor = (point: string) => ICONS.find(([re]) => re.test(point.toLowerCase()))?.[1] ?? TICK;
+const icon = (point: string) => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconFor(point)}</svg>`;
+
+/** "16GB: Memory" prints as a bold fact with a smaller line under it, beside an icon. */
 const point = (b: string) => {
   const m = b.match(/^(.{2,40}?)\s*(?::\s+|\s\|\s)(.+)$/);
-  return m ? `<li><b>${esc(m[1]!)}</b><span>${esc(m[2]!)}</span></li>` : `<li><b>${esc(b)}</b></li>`;
+  return `<li>${icon(b)}<div class="tx">${m ? `<b>${esc(m[1]!)}</b><span>${esc(m[2]!)}</span>` : `<b>${esc(b)}</b>`}</div></li>`;
+};
+/** "Optional accessories: add a bag…" prints with the part before the colon in bold. */
+const extrasBar = (line: string) => {
+  const m = line.match(/^(.{2,40}?):\s+(.+)$/);
+  return `<div class="xb">${m ? `<b>${esc(m[1]!)}</b> ${esc(m[2]!)}` : esc(line)}</div>`;
 };
 
 function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: TicketStyle): string {
@@ -354,13 +394,14 @@ function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: Ticket
     <div class="hd">${brand.logo ? `<img class="logo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}
       <span class="bn">${brand.name ? `<b>${esc(brand.name)}</b>` : ""}${brand.tagline ? `<i>${esc(brand.tagline)}</i>` : ""}</span>
       ${t.data.flag ? `<span class="flag">${esc(t.data.flag)}</span>` : ""}</div>
-    <div class="mid"><div class="fit"><h1>${esc(t.data.headline)}</h1>
+    <div class="mid"><div class="fit"><h1>${esc(t.data.headline)}</h1>${t.data.code ? `<div class="pc">Model ${esc(t.data.code)}</div>` : ""}
       ${t.data.bullets.length ? `<ul class="specs">${t.data.bullets.slice(0, f.bullets).map(point).join("")}</ul>` : ""}</div></div>
     <div class="buy">
       <div class="pr">${saving ? `<div class="was">Was <s>${plain(t.data.was!)}</s><em>Save ${plain(saving)}</em></div>` : ""}
         <div class="now">${t.price ? pounds(t.price) : `<small>Ask for price</small>`}</div>${t.price ? `<div class="vat">inc VAT</div>` : ""}</div>
       ${addons.length ? `<div class="ex"><h2>Make it complete</h2>${addons.map((a) => `<div class="row"><span><b>${esc(a.label)}</b>${a.pitch ? `<i>${esc(a.pitch)}</i>` : ""}</span>${a.price ? `<em>+${plain(a.price)}</em>` : ""}</div>`).join("")}</div>` : ""}
     </div>
+    ${t.data.extras && brand.extras && size !== "a7" ? extrasBar(brand.extras) : ""}
     <div class="ft"><span class="promise">${esc(brand.promise)}${brand.contact ? `<br>${esc(brand.contact)}` : ""}</span><span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div>
   </div></div>`;
 }
@@ -441,9 +482,9 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm;${per === 1 ? "" : "outline:.2mm dashed #999;outline-offset:-.1mm;"}}
     .t{--u:${((f.w - pad * 2) / 100) * (f.layout === "wide" ? 0.5 : 1)}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
       width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;border-radius:calc(var(--u)*3.5)}
-    .t.tall{grid-template:auto 1fr auto auto/1fr}
-    .t.wide{grid-template:auto 1fr auto/1.12fr 1fr}
-    .wide .hd,.wide .ft{grid-column:1/3}.wide .buy{grid-column:2;grid-row:2;justify-content:center}.wide .mid{grid-column:1;grid-row:2}
+    .t.tall{grid-template:auto 1fr auto auto auto/1fr}
+    .t.wide{grid-template:auto 1fr auto auto/1.12fr 1fr}
+    .wide .hd,.wide .ft,.wide .xb{grid-column:1/3}.wide .buy{grid-column:2;grid-row:2;justify-content:center}.wide .mid{grid-column:1;grid-row:2}
     .hd{display:flex;align-items:center;gap:calc(var(--u)*2.5);padding:calc(var(--u)*3) calc(var(--u)*5)}
     .logo{height:max(9mm,calc(var(--u)*9.5));width:auto;max-width:40%;object-fit:contain;flex:none;display:block}
     .bn{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.12}
@@ -453,8 +494,13 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .fit{font-size:calc(var(--u)*var(--f,1))}
     h1{font-size:max(16pt,7.4em);line-height:1.02;letter-spacing:-.03em;font-weight:800;text-wrap:balance}
     .specs{list-style:none;margin-top:3.2em;display:grid;grid-template-columns:1fr 1fr;gap:1.8em}
-    .specs li{display:flex;flex-direction:column;line-height:1.14;min-width:0}
-    .specs b{font-size:max(12pt,4.1em);letter-spacing:-.015em}.specs span{font-size:max(12pt,2.9em);margin-top:.12em}
+    .specs li{display:flex;align-items:flex-start;gap:.35em;line-height:1.14;min-width:0;font-size:max(12pt,4.1em)}
+    .specs .tx{display:flex;flex-direction:column;min-width:0}
+    .specs b{letter-spacing:-.015em}.specs span{font-size:max(12pt,.71em);margin-top:.12em}
+    .ic{width:1.15em;height:1.15em;flex:none;margin-top:.02em;color:var(--ic)}
+    .pc{font-size:max(12pt,3em);font-weight:600;margin-top:.7em;letter-spacing:.02em}
+    .xb{padding:calc(var(--u)*2) calc(var(--u)*5);background:var(--a);color:var(--ai);font-size:max(12pt,calc(var(--u)*3.4));line-height:1.25}
+    .xb b{text-transform:uppercase;letter-spacing:.04em}
     .buy{display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
     .pr{padding:calc(var(--u)*3) calc(var(--u)*5)}
     .was{font-size:max(12pt,calc(var(--u)*4));display:flex;flex-wrap:wrap;gap:calc(var(--u)*2);align-items:center;margin-bottom:calc(var(--u)*1)}
@@ -476,7 +522,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .bc{width:max(30mm,calc(var(--u)*26));flex:none;text-align:center;font-weight:400;font-size:7pt;line-height:1}
     .bc svg{width:100%;height:max(6mm,calc(var(--u)*5.5));display:block}.bc i{font-style:normal;display:block;margin-top:.5mm}
     /* small tickets show less rather than print smaller */
-    .a6 .ex i,.a7 .ex i,.a7 .ex h2,.a7 .bn i,.a7 .promise,.a6 .hd:has(.flag) .bn i{display:none}
+    .a6 .ex i,.a7 .ex i,.a7 .ex h2,.a7 .bn i,.a7 .promise,.a7 .pc,.a6 .hd:has(.flag) .bn i{display:none}
     .a6 .flag,.a7 .flag{letter-spacing:0;padding-left:calc(var(--u)*2.2);padding-right:calc(var(--u)*2.2)}
     .a7 .ft{justify-content:flex-end;padding:calc(var(--u)*1.5) calc(var(--u)*4);border-top:0}
     .a7 .bc{width:26mm}.a7 .bc svg{height:4.5mm}
@@ -499,27 +545,27 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .hk .bc{width:22mm;text-align:center;font-size:6pt;line-height:1}
     .hk .bc svg{width:100%;height:4.5mm;display:block}.hk .bc i{font-style:normal}
     /* making room for the facts, a step at a time (see FIT_SCRIPT) */
-    .tight .specs li{flex-direction:row;flex-wrap:wrap;column-gap:.9em;align-items:baseline}.tight .specs span{margin-top:0}.tight .specs{gap:1em 1.6em;margin-top:2em}
+    .tight .specs .tx{flex-direction:row;flex-wrap:wrap;column-gap:.9em;align-items:baseline}.tight .specs span{margin-top:0}.tight .ic{width:.95em;height:.95em}.tight .specs{gap:1em 1.6em;margin-top:2em}
     .bare .specs span{display:none}
-    .tighter.tall .now{font-size:calc(var(--u)*19)}.tighter .ex h2,.tighter .bn i{display:none}
+    .tighter.tall .now{font-size:calc(var(--u)*19)}.tighter .ex h2,.tighter .bn i,.tighter .xb{display:none}
     .tighter .pr{padding-top:calc(var(--u)*2);padding-bottom:calc(var(--u)*2)}.tighter .mid{padding-top:calc(var(--u)*2.5);padding-bottom:calc(var(--u)*2.5)}
     .tighter .ex{padding-top:calc(var(--u)*1.2);padding-bottom:calc(var(--u)*1.2);margin-bottom:calc(var(--u)*2)}
-    .tightest .promise{display:none}.tightest .ft{justify-content:flex-end;padding-top:calc(var(--u)*1.2);padding-bottom:calc(var(--u)*1.2)}
+    .tightest .promise,.tightest .pc,.tightest .ic{display:none}.tightest .ft{justify-content:flex-end;padding-top:calc(var(--u)*1.2);padding-bottom:calc(var(--u)*1.2)}
     .tightest .specs{gap:.5em 1.4em;margin-top:1.4em}.tightest h1{font-size:max(14pt,7.4em)}
     #cut{display:block;margin-top:8px;color:#a00000;font-weight:700}#cut[hidden]{display:none}
     /* Colour block: main colour behind the name and points */
     .block .hd,.block .mid{background:var(--p);color:var(--pi)}
     .block .hd{padding-bottom:calc(var(--u)*1)}.block.wide .hd{padding-bottom:calc(var(--u)*3)}
     .block.tall .mid{border-radius:0 0 calc(var(--u)*5) calc(var(--u)*5)}
-    .block .specs li{border-left:calc(var(--u)*.7) solid var(--a);padding-left:1.6em}
+    .block{--ic:${contrast(accent, primary) >= 3 ? accent : inkOn(primary)}}
     .block .ft{border-top-color:#bbb}
     /* Plain: black on white with a black frame */
     .plain{border:.6mm solid #000}
     .plain .hd{border-bottom:.6mm solid #000}
     .plain .now{color:#000}.plain .was em{background:#000;color:#fff}
-    .plain .specs{gap:1.2em}.plain .specs li{background:#eceff3;border-radius:1.5em;padding:1.5em 1.8em}
+    .plain .specs{gap:1.2em}.plain .specs li{background:#eceff3;border-radius:.37em;padding:.37em .44em}
     .plain .pr{border-top:.6mm solid #000}.plain.wide .pr{border-top:0}.plain.wide .buy{border-left:.6mm solid #000}
-    .plain .ex{background:#000;color:#fff}
+    .plain .ex,.plain .xb{background:#000;color:#fff}.plain{--ic:var(--pt)}
     .plain .ft{border-top:.6mm solid #000}
     @media print{body{background:#fff}.noprint{display:none}.sheet{margin:0}}`;
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Price tickets</title>

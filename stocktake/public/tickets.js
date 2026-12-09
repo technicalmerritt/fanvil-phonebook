@@ -61,6 +61,10 @@ function editor(t) {
       <label>Corner flag <select class="eFlag">${FLAGS.map((f) => `<option ${f === d.flag ? "selected" : ""} value="${esc(f)}">${f || "None"}</option>`).join("")}${custom ? `<option selected value="${esc(d.flag)}">${esc(d.flag)}</option>` : ""}</select></label>
       <label>Was price (optional) <input class="eWas" inputmode="decimal" placeholder="e.g. 149.99" value="${d.was ?? ""}"></label>
     </div>
+    <div class="row">
+      <label>Model / part code (optional) <input class="eCode" maxlength="30" placeholder="e.g. 83A100H9UK" value="${esc(d.code ?? "")}"></label>
+      <label class="row" style="align-self:end"><input type="checkbox" class="eExtras" ${d.extras ? "checked" : ""} style="width:auto"> Show the accessories bar</label>
+    </div>
     <div class="small muted">Only put a "was" price if you really sold it at that price recently.</div>
     <div style="margin-top:8px"><b>Add-ons on this ticket</b> <span class="muted small">(A4 and A5 show 3, A6 2, A7 1, in this order)</span>
       ${state.addons.filter((a) => !a.missing && a.id !== t.id).map((a) => `<label class="row"><input type="checkbox" class="eAddon" value="${a.id}" ${d.addons.includes(a.id) ? "checked" : ""} style="width:auto"> ${esc(a.label)} <span class="muted">+ ${money(a.price)}</span></label>`).join("") || `<div class="muted small">No add-ons set up yet. Add some under "Add-ons you offer".</div>`}
@@ -74,6 +78,8 @@ const readEditor = (li) => ({
   bullets: $(".eBullets", li).value.split("\n").map((s) => s.trim()).filter(Boolean),
   flag: $(".eFlag", li).value,
   was: $(".eWas", li).value.trim() === "" ? null : Number($(".eWas", li).value.replace(/[£,\s]/g, "")),
+  code: $(".eCode", li).value,
+  extras: $(".eExtras", li).checked,
   // keep the add-on list order (the order they print in)
   addons: [...li.querySelectorAll(".eAddon:checked")].map((c) => Number(c.value)),
 });
@@ -130,11 +136,11 @@ searchBox($("#aq"), $("#ahits"), (id, name) => run(async () => {
 // ---------------- branding ----------------
 function renderBrand() {
   const b = state.brand;
-  $("#bName").value = b.name; $("#bTagline").value = b.tagline; $("#bPromise").value = b.promise; $("#bContact").value = b.contact;
+  $("#bName").value = b.name; $("#bTagline").value = b.tagline; $("#bPromise").value = b.promise; $("#bExtras").value = b.extras; $("#bContact").value = b.contact;
   $("#bPrimary").value = b.primary || "#1d3557"; $("#bAccent").value = b.accent || "#e63946"; $("#bLogo").checked = b.logo;
 }
 const saveBrand = () => run(async () => {
-  state = await api("/api/tickets/brand", { name: $("#bName").value, tagline: $("#bTagline").value, promise: $("#bPromise").value, contact: $("#bContact").value, primary: $("#bPrimary").value, accent: $("#bAccent").value, logo: $("#bLogo").checked });
+  state = await api("/api/tickets/brand", { name: $("#bName").value, tagline: $("#bTagline").value, promise: $("#bPromise").value, extras: $("#bExtras").value, contact: $("#bContact").value, primary: $("#bPrimary").value, accent: $("#bAccent").value, logo: $("#bLogo").checked });
   renderBrand(); toast("Branding saved");
 });
 $("#btnSaveBrand").onclick = saveBrand;

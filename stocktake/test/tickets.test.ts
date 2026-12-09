@@ -85,12 +85,30 @@ describe("price tickets", () => {
     const db = setup();
     tk.saveTicket(db, 1, { bullets: ["200Hz: Smooth play", "HDMI 2.0"] });
     const html = tk.ticketPage(tk.listTickets(db), "a6", tk.getBrand(db));
-    expect(html).toContain("<li><b>200Hz</b><span>Smooth play</span></li>");
-    expect(html).toContain("<li><b>HDMI 2.0</b></li>");
+    expect(html).toContain('<div class="tx"><b>200Hz</b><span>Smooth play</span></div></li>');
+    expect(html).toContain('<div class="tx"><b>HDMI 2.0</b></div></li>');
     // every text size except the big price and the block that scales to fit has the 12pt (or larger) floor
     const sizes = [...html.matchAll(/font-size:([^;}]+)/g)].map((m) => m[1]!);
     const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^(\.\d+em|[67]pt|1[67]px|(1[2-9]|[2-9]\d)(\.\d)?pt)$/.test(s));
     expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*30)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
+  });
+
+  it("picks an icon for each point, a model code and the accessories bar", () => {
+    expect(tk.iconFor("16GB DDR5: Memory")).toContain("M6 16v3"); // memory stick
+    expect(tk.iconFor("512GB SSD: Storage")).toContain('r="4.5"'); // disk
+    expect(tk.iconFor('15.6" Full HD: Screen')).toContain("M8 21h8"); // screen
+    expect(tk.iconFor("Intel Core i5-13420H")).toContain("M9 2v4"); // chip
+    expect(tk.iconFor("HDMI + DisplayPort: Connections")).toContain("M9 2v5"); // plug, not a screen
+    expect(tk.iconFor("7 colour LED backlit")).toContain("M7.5 12.5"); // a plain tick when nothing matches
+    expect(tk.partCode("83A100H9UK", "Lenovo V15 G4")).toBe("83A100H9UK");
+    expect(tk.partCode("Lenovo ThinkPad T14", "Lenovo ThinkPad T14")).toBe("");
+    expect(tk.partCode("HDMI cable", "HDMI cable 2m")).toBe("");
+    const db = setup();
+    tk.saveTicket(db, 1, { code: "ABC123", extras: true });
+    const html = tk.ticketPage([tk.viewTicket(db, tk.getTicket(db, 1)!)], "a4", tk.getBrand(db), {});
+    expect(html).toContain('<div class="pc">Model ABC123</div>');
+    expect(html).toContain('<div class="xb"><b>Optional accessories</b> add a bag');
+    expect(tk.ticketPage([tk.viewTicket(db, tk.getTicket(db, 1)!)], "a7", tk.getBrand(db), {})).not.toContain('<div class="xb">');
   });
 
   it("prints slatwall hook tags at the size asked for", () => {
