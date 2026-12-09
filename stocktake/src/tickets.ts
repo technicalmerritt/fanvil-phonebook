@@ -22,7 +22,7 @@ export const TICKET_SIZES = {
   a5: { name: "A5 (2 per sheet)", w: 210, h: 148.5, cols: 1, rows: 2, k: 0.74, bullets: 6, addons: 3, layout: "wide" },
   a6: { name: "A6 (4 per sheet)", w: 105, h: 148.5, cols: 2, rows: 2, k: 0.5, bullets: 6, addons: 2, layout: "tall" },
   // Small tag for the label holder on the end of a slatwall hook: name, price, barcode. Its size can be set when printing.
-  hook: { name: "Slatwall hook tag", w: 45, h: 30, cols: 4, rows: 9, k: 0.3, bullets: 0, addons: 0, layout: "hook" },
+  hook: { name: "Slatwall hook tag", w: 70, h: 40, cols: 2, rows: 7, k: 0.3, bullets: 0, addons: 0, layout: "hook" },
   a7: { name: "A7 (8 per sheet)", w: 105, h: 74.25, cols: 2, rows: 4, k: 0.36, bullets: 4, addons: 1, layout: "wide" },
 } as const;
 export type TicketSize = keyof typeof TICKET_SIZES;
@@ -390,13 +390,19 @@ function fitTickets(){var cut=[];document.querySelectorAll(".t").forEach(functio
   var w=document.getElementById("cut");if(w){w.hidden=!cut.length;w.textContent=cut.length?"Not every point fits at a readable size on: "+cut.filter(function(c,i){return cut.indexOf(c)===i}).join("; ")+". Use a bigger ticket or shorten the points.":""}}
 addEventListener("load",fitTickets);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitTickets);`;
 
-/** A hook tag: the name on the main colour, then the price as big as the tag allows, and a barcode for the till. */
-function hookHtml(t: TicketView, style: TicketStyle): string {
-  return `<div class="cell"><div class="hk ${style}"><div class="hn"><span>${esc(t.data.headline)}</span></div>
-    <div class="hb"><div class="hp">${t.price ? pounds(t.price) : `<small>Ask</small>`}</div><span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div></div></div>`;
+/**
+ * A hook tag, laid out like the shop's own Eurohook ticket: the name on an orange band, the logo mark
+ * sitting on the band's edge, a large price, and the barcode for the till. The first selling point is the
+ * smaller line under the name ("USB Stick" under "64GB USB 3.2 Gen 1").
+ */
+function hookHtml(t: TicketView, style: TicketStyle, brand: Brand): string {
+  const sub = (t.data.bullets[0] ?? "").split(/:\s+/)[0];
+  return `<div class="cell"><div class="hk ${style}"><div class="hn"><span>${esc(t.data.headline)}</span>${sub ? `<i>${esc(sub)}</i>` : ""}</div>
+    <div class="hb"><div class="hl">${brand.logo ? `<img class="hlogo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}<span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div>
+      <div class="hp">${t.price ? pounds(t.price) : `<small>Ask</small>`}</div></div></div></div>`;
 }
 
-/** Hook tag sizes are kept between 30 x 22 mm (the smallest that takes 12pt text) and 100 x 70 mm. */
+/** Hook tags default to 70 x 40 mm, the size of the shop's Eurohook tickets. Kept between 30 x 22 mm (the smallest that takes 12pt text) and 100 x 70 mm. */
 export function hookSize(w?: number, h?: number): { w: number; h: number; cols: number; rows: number } {
   const clamp = (v: number | undefined, lo: number, hi: number, d: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, Number(v))) : d);
   const size = { w: clamp(w, 30, 100, TICKET_SIZES.hook.w), h: clamp(h, 22, 70, TICKET_SIZES.hook.h) };
@@ -413,14 +419,15 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
   const list = tickets.flatMap((t) => Array.from({ length: copies }, () => t));
   const per = f.cols * f.rows;
   const sheets: string[] = [];
-  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style) : ticketHtml(t, size, brand, style))).join("")}</div>`);
+  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style, brand) : ticketHtml(t, size, brand, style))).join("")}</div>`);
   const primary = hex(brand.primary, FALLBACK.primary);
   const accent = hex(brand.accent, FALLBACK.accent);
   const pad = isHook ? 0 : per === 1 ? 7 : 5;
   // Hook tags: the price is as big as the tag allows, sized so the longest price on the page still fits beside the barcode.
   const longest = Math.max(2, ...list.map((t) => (t.price ? Math.floor(t.price).toLocaleString("en-GB").length : 2)));
-  const hookRoomMm = f.w - 4 - (f.w >= 55 ? 23.5 : 0);
-  const hookPricePt = Math.max(16, Math.min((f.h - 11) * 0.62 * 2.835, (hookRoomMm * 2.835) / (0.64 * longest + 1.05)));
+  const hookWide = f.w >= 55; // room for the logo and barcode beside the price
+  const hookRoomMm = f.w - 5 - (hookWide ? 24 : 0);
+  const hookPricePt = Math.max(16, Math.min((f.h - 13) * 0.6 * 2.835, (hookRoomMm * 2.835) / (0.64 * longest + 1.05)));
   // --u is 1% of a tall ticket's width (half that on wide ones), so one design scales to every size.
   // Every size a customer reads is max(12pt, ...): the 12pt floor.
   const css = `
@@ -479,16 +486,18 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .a7 .ex{margin:0 calc(var(--u)*3) calc(var(--u)*2);padding:calc(var(--u)*1.2) calc(var(--u)*3)}
     .a7 .now{font-size:calc(var(--u)*27)}
     /* slatwall hook tag */
-    .hk{width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#000}
-    .hn{background:var(--p);color:var(--pi);padding:1mm 2mm;font-size:12pt;font-weight:700;line-height:1.1;flex:none;--p:${primary};--pi:${inkOn(primary)}}
-    .hn span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${f.h >= 38 ? 3 : 2};overflow:hidden}
+    .hk{--a:${accent};--ai:${inkOn(accent)};width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#000}
+    .hn{background:var(--a);color:var(--ai);padding:1.2mm 2.5mm 1.5mm;text-align:right;line-height:1.08;flex:none}
+    .hn span{font-size:max(12pt,${(f.h * 0.135).toFixed(2)}mm);font-weight:800;letter-spacing:-.01em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+    .hn i{font-style:normal;font-size:12pt;font-weight:500;display:${f.h >= 36 ? "block" : "none"};margin-left:${hookWide ? Math.min(13, f.h * 0.3).toFixed(1) : 0}mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:.4mm}
     .hk.plain .hn{background:#fff;color:#000;border-bottom:.5mm solid #000}
-    .hb{flex:1;min-height:0;display:flex;align-items:center;justify-content:space-between;gap:1.5mm;padding:1mm 2mm}
-    .hp{font-size:${hookPricePt.toFixed(1)}pt;font-weight:900;line-height:.9;letter-spacing:-.04em;display:flex;align-items:flex-start;color:${textOnWhite(primary)};white-space:nowrap}
-    .hk.plain .hp{color:#000}
-    .hp sup{font-size:.45em;line-height:1;margin-top:.1em}.hp small{font-size:.6em}
-    .hk .bc{width:${f.w >= 55 ? 22 : 0}mm;${f.w >= 55 ? "" : "display:none;"}flex:none;text-align:center;font-size:6pt;line-height:1}
-    .hk .bc svg{width:100%;height:5mm;display:block}.hk .bc i{font-style:normal}
+    .hb{flex:1;min-height:0;display:flex;align-items:stretch;justify-content:space-between;gap:1.5mm;padding:0 2.5mm 1mm}
+    .hl{display:${hookWide ? "flex" : "none"};flex-direction:column;justify-content:space-between;width:22mm;flex:none}
+    .hlogo{height:${Math.min(11, f.h * 0.24).toFixed(1)}mm;width:auto;align-self:flex-start;margin-top:-${Math.min(4, f.h * 0.09).toFixed(1)}mm;background:#fff;border-radius:1.5mm;padding:.5mm}
+    .hp{flex:1;font-size:${hookPricePt.toFixed(1)}pt;font-weight:900;line-height:.9;letter-spacing:-.04em;display:flex;align-items:center;justify-content:flex-end;color:#000;white-space:nowrap}
+    .hp sup{font-size:.45em;line-height:1;align-self:flex-start;margin-top:.55em}.hp small{font-size:.6em}
+    .hk .bc{width:22mm;text-align:center;font-size:6pt;line-height:1}
+    .hk .bc svg{width:100%;height:4.5mm;display:block}.hk .bc i{font-style:normal}
     /* making room for the facts, a step at a time (see FIT_SCRIPT) */
     .tight .specs li{flex-direction:row;flex-wrap:wrap;column-gap:.9em;align-items:baseline}.tight .specs span{margin-top:0}.tight .specs{gap:1em 1.6em;margin-top:2em}
     .bare .specs span{display:none}

@@ -200,7 +200,7 @@ $("#btnPrint").onclick = () => run(async () => {
   if (win) win.location = url; else location.href = url;
   render();
 });
-const hookQuery = () => ($("#size").value === "hook" ? `&hw=${Number($("#hw").value) || 45}&hh=${Number($("#hh").value) || 30}` : "");
+const hookQuery = () => ($("#size").value === "hook" ? `&hw=${Number($("#hw").value) || 70}&hh=${Number($("#hh").value) || 40}` : "");
 const showHook = () => { $("#hookDims").hidden = $("#size").value !== "hook"; };
 $("#size").onchange = () => { showHook(); try { localStorage.setItem("st.ticketSize", $("#size").value); } catch { /* private mode */ } };
 for (const id of ["hw", "hh"]) $("#" + id).onchange = () => { try { localStorage.setItem("st." + id, $("#" + id).value); } catch { /* private mode */ } };
@@ -212,7 +212,7 @@ for (const id of ["hw", "hh"]) $("#" + id).onchange = () => { try { localStorage
   let saved = "a5";
   try { saved = localStorage.getItem("st.ticketSize") || "a5"; } catch { /* private mode */ }
   $("#size").value = saved;
-  try { $("#hw").value = localStorage.getItem("st.hw") || 45; $("#hh").value = localStorage.getItem("st.hh") || 30; } catch { /* private mode */ }
+  try { $("#hw").value = localStorage.getItem("st.hw") || 70; $("#hh").value = localStorage.getItem("st.hh") || 40; } catch { /* private mode */ }
   showHook();
   $("#style").innerHTML = state.styles.map((s) => `<option value="${s.key}">${esc(s.name)}</option>`).join("");
   try { $("#style").value = localStorage.getItem("st.ticketStyle") || "block"; } catch { /* private mode */ }

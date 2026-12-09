@@ -97,13 +97,14 @@ describe("price tickets", () => {
     const db = setup();
     tk.saveTicket(db, 1, {});
     const brand = tk.getBrand(db);
-    expect(tk.hookSize()).toEqual({ w: 45, h: 30, cols: 4, rows: 9 });
-    expect(tk.hookSize(60, 40)).toEqual({ w: 60, h: 40, cols: 3, rows: 7 });
+    expect(tk.hookSize()).toEqual({ w: 70, h: 40, cols: 2, rows: 7 }); // the shop's Eurohook ticket size
+    expect(tk.hookSize(45, 30)).toEqual({ w: 45, h: 30, cols: 4, rows: 9 });
     expect(tk.hookSize(5, 500)).toMatchObject({ w: 30, h: 70 }); // kept big enough for 12pt text
     const html = tk.ticketPage(tk.listTickets(db), "hook", brand, { copies: 40 });
     expect((html.match(/class="hk /g) ?? []).length).toBe(40);
-    expect((html.match(/class="sheet"/g) ?? []).length).toBe(2); // 36 per sheet
-    expect(html).toContain("font-size:12pt;font-weight:700"); // the name is never smaller than 12pt
+    expect((html.match(/class="sheet"/g) ?? []).length).toBe(3); // 14 per sheet
+    expect(html).toContain("font-size:max(12pt,"); // the name is never smaller than 12pt
+    expect(html).toContain(".hk{--a:#ff6600;--ai:#000000"); // black on the orange band, not white
     expect(html).toContain("134");
   });
 
