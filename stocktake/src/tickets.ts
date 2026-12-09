@@ -21,6 +21,8 @@ export const TICKET_SIZES = {
   a4: { name: "A4 (1 per sheet)", w: 210, h: 297, cols: 1, rows: 1, k: 1, bullets: 8, addons: 3, layout: "tall" },
   a5: { name: "A5 (2 per sheet)", w: 210, h: 148.5, cols: 1, rows: 2, k: 0.74, bullets: 6, addons: 3, layout: "wide" },
   a6: { name: "A6 (4 per sheet)", w: 105, h: 148.5, cols: 2, rows: 2, k: 0.5, bullets: 6, addons: 2, layout: "tall" },
+  // Small tag for the label holder on the end of a slatwall hook: name, price, barcode. Its size can be set when printing.
+  hook: { name: "Slatwall hook tag", w: 45, h: 30, cols: 4, rows: 9, k: 0.3, bullets: 0, addons: 0, layout: "hook" },
   a7: { name: "A7 (8 per sheet)", w: 105, h: 74.25, cols: 2, rows: 4, k: 0.36, bullets: 4, addons: 1, layout: "wide" },
 } as const;
 export type TicketSize = keyof typeof TICKET_SIZES;
@@ -388,17 +390,37 @@ function fitTickets(){var cut=[];document.querySelectorAll(".t").forEach(functio
   var w=document.getElementById("cut");if(w){w.hidden=!cut.length;w.textContent=cut.length?"Not every point fits at a readable size on: "+cut.filter(function(c,i){return cut.indexOf(c)===i}).join("; ")+". Use a bigger ticket or shorten the points.":""}}
 addEventListener("load",fitTickets);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitTickets);`;
 
-export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand, opts: { copies?: number; style?: TicketStyle } = {}): string {
-  const f = TICKET_SIZES[size] ?? TICKET_SIZES.a5;
+/** A hook tag: the name on the main colour, then the price as big as the tag allows, and a barcode for the till. */
+function hookHtml(t: TicketView, style: TicketStyle): string {
+  return `<div class="cell"><div class="hk ${style}"><div class="hn"><span>${esc(t.data.headline)}</span></div>
+    <div class="hb"><div class="hp">${t.price ? pounds(t.price) : `<small>Ask</small>`}</div><span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div></div></div>`;
+}
+
+/** Hook tag sizes are kept between 30 x 22 mm (the smallest that takes 12pt text) and 100 x 70 mm. */
+export function hookSize(w?: number, h?: number): { w: number; h: number; cols: number; rows: number } {
+  const clamp = (v: number | undefined, lo: number, hi: number, d: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, Number(v))) : d);
+  const size = { w: clamp(w, 30, 100, TICKET_SIZES.hook.w), h: clamp(h, 22, 70, TICKET_SIZES.hook.h) };
+  // 5mm is left clear round the edge of the sheet, where most printers can't print
+  return { ...size, cols: Math.floor(200 / size.w), rows: Math.floor(287 / size.h) };
+}
+
+export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand, opts: { copies?: number; style?: TicketStyle; hookW?: number; hookH?: number } = {}): string {
+  const base = TICKET_SIZES[size] ?? TICKET_SIZES.a5;
+  const isHook = base.layout === "hook";
+  const f = isHook ? { ...base, ...hookSize(opts.hookW, opts.hookH) } : base;
   const style: TicketStyle = opts.style && opts.style in TICKET_STYLES ? opts.style : "block";
   const copies = Math.max(1, Math.min(50, Math.floor(opts.copies ?? 1) || 1));
   const list = tickets.flatMap((t) => Array.from({ length: copies }, () => t));
   const per = f.cols * f.rows;
   const sheets: string[] = [];
-  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => ticketHtml(t, size, brand, style)).join("")}</div>`);
+  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style) : ticketHtml(t, size, brand, style))).join("")}</div>`);
   const primary = hex(brand.primary, FALLBACK.primary);
   const accent = hex(brand.accent, FALLBACK.accent);
-  const pad = per === 1 ? 7 : 5;
+  const pad = isHook ? 0 : per === 1 ? 7 : 5;
+  // Hook tags: the price is as big as the tag allows, sized so the longest price on the page still fits beside the barcode.
+  const longest = Math.max(2, ...list.map((t) => (t.price ? Math.floor(t.price).toLocaleString("en-GB").length : 2)));
+  const hookRoomMm = f.w - 4 - (f.w >= 55 ? 23.5 : 0);
+  const hookPricePt = Math.max(16, Math.min((f.h - 11) * 0.62 * 2.835, (hookRoomMm * 2.835) / (0.64 * longest + 1.05)));
   // --u is 1% of a tall ticket's width (half that on wide ones), so one design scales to every size.
   // Every size a customer reads is max(12pt, ...): the 12pt floor.
   const css = `
@@ -408,7 +430,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     @page{size:A4 portrait;margin:0}
     .noprint{padding:12px 16px;font-size:16px;background:#fff;border-bottom:1px solid #ccc;position:sticky;top:0;z-index:2}
     .noprint button{font-size:17px;padding:8px 18px;margin-left:8px}
-    .sheet{width:210mm;height:297mm;background:#fff;margin:8mm auto;display:grid;grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
+    .sheet{width:210mm;height:297mm;background:#fff;margin:8mm auto;display:grid;${isHook ? "padding:5mm;align-content:start;" : ""}grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
     .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm;${per === 1 ? "" : "outline:.2mm dashed #999;outline-offset:-.1mm;"}}
     .t{--u:${((f.w - pad * 2) / 100) * (f.layout === "wide" ? 0.5 : 1)}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
       width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;border-radius:calc(var(--u)*3.5)}
@@ -456,6 +478,17 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .a7 .specs{gap:.8em 1.2em;margin-top:1.8em}
     .a7 .ex{margin:0 calc(var(--u)*3) calc(var(--u)*2);padding:calc(var(--u)*1.2) calc(var(--u)*3)}
     .a7 .now{font-size:calc(var(--u)*27)}
+    /* slatwall hook tag */
+    .hk{width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#000}
+    .hn{background:var(--p);color:var(--pi);padding:1mm 2mm;font-size:12pt;font-weight:700;line-height:1.1;flex:none;--p:${primary};--pi:${inkOn(primary)}}
+    .hn span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${f.h >= 38 ? 3 : 2};overflow:hidden}
+    .hk.plain .hn{background:#fff;color:#000;border-bottom:.5mm solid #000}
+    .hb{flex:1;min-height:0;display:flex;align-items:center;justify-content:space-between;gap:1.5mm;padding:1mm 2mm}
+    .hp{font-size:${hookPricePt.toFixed(1)}pt;font-weight:900;line-height:.9;letter-spacing:-.04em;display:flex;align-items:flex-start;color:${textOnWhite(primary)};white-space:nowrap}
+    .hk.plain .hp{color:#000}
+    .hp sup{font-size:.45em;line-height:1;margin-top:.1em}.hp small{font-size:.6em}
+    .hk .bc{width:${f.w >= 55 ? 22 : 0}mm;${f.w >= 55 ? "" : "display:none;"}flex:none;text-align:center;font-size:6pt;line-height:1}
+    .hk .bc svg{width:100%;height:5mm;display:block}.hk .bc i{font-style:normal}
     /* making room for the facts, a step at a time (see FIT_SCRIPT) */
     .tight .specs li{flex-direction:row;flex-wrap:wrap;column-gap:.9em;align-items:baseline}.tight .specs span{margin-top:0}.tight .specs{gap:1em 1.6em;margin-top:2em}
     .bare .specs span{display:none}
@@ -482,6 +515,6 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     @media print{body{background:#fff}.noprint{display:none}.sheet{margin:0}}`;
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Price tickets</title>
   <style>${css}</style></head><body>
-  <div class="noprint">${esc(f.name)} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page"), with background graphics on${per > 1 ? ", then cut along the dashed lines" : ""}.
+  <div class="noprint">${esc(f.name)}${isHook ? ` ${f.w} x ${f.h} mm (${per} per sheet)` : ""} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page"), with background graphics on${per > 1 ? ", then cut along the dashed lines" : ""}.
   <button onclick="print()">Print</button><span id="cut" hidden></span></div>${sheets.join("")}<script>${FIT_SCRIPT}</script></body></html>`;
 }

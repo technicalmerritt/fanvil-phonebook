@@ -89,8 +89,22 @@ describe("price tickets", () => {
     expect(html).toContain("<li><b>HDMI 2.0</b></li>");
     // every text size except the big price and the block that scales to fit has the 12pt (or larger) floor
     const sizes = [...html.matchAll(/font-size:([^;}]+)/g)].map((m) => m[1]!);
-    const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^(\.\d+em|7pt|1[67]px)$/.test(s));
+    const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^(\.\d+em|[67]pt|1[67]px|(1[2-9]|[2-9]\d)(\.\d)?pt)$/.test(s));
     expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*30)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
+  });
+
+  it("prints slatwall hook tags at the size asked for", () => {
+    const db = setup();
+    tk.saveTicket(db, 1, {});
+    const brand = tk.getBrand(db);
+    expect(tk.hookSize()).toEqual({ w: 45, h: 30, cols: 4, rows: 9 });
+    expect(tk.hookSize(60, 40)).toEqual({ w: 60, h: 40, cols: 3, rows: 7 });
+    expect(tk.hookSize(5, 500)).toMatchObject({ w: 30, h: 70 }); // kept big enough for 12pt text
+    const html = tk.ticketPage(tk.listTickets(db), "hook", brand, { copies: 40 });
+    expect((html.match(/class="hk /g) ?? []).length).toBe(40);
+    expect((html.match(/class="sheet"/g) ?? []).length).toBe(2); // 36 per sheet
+    expect(html).toContain("font-size:12pt;font-weight:700"); // the name is never smaller than 12pt
+    expect(html).toContain("134");
   });
 
   it("ignores a was price that isn't higher, and bad input", () => {

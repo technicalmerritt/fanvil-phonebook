@@ -300,7 +300,7 @@ app.get("/tickets/print", (c) => {
   const chosen = ids.map((id) => all.find((t) => t.id === id)).filter((t): t is tk.TicketView => Boolean(t && !t.gone));
   if (!chosen.length) return c.text("No tickets to print", 400);
   const size = (c.req.query("size") ?? "a5") as tk.TicketSize;
-  return c.html(tk.ticketPage(chosen, size in tk.TICKET_SIZES ? size : "a5", tk.getBrand(db), { copies: Number(c.req.query("copies") ?? 1), style: c.req.query("style") as tk.TicketStyle }));
+  return c.html(tk.ticketPage(chosen, size in tk.TICKET_SIZES ? size : "a5", tk.getBrand(db), { copies: Number(c.req.query("copies") ?? 1), style: c.req.query("style") as tk.TicketStyle, hookW: Number(c.req.query("hw") || NaN), hookH: Number(c.req.query("hh") || NaN) }));
 });
 // The shop logo: public/brand-logo.png if it is there, otherwise the one set in Syncro (fetched once).
 let logoCache: { type: string; bytes: ArrayBuffer } | null = null;

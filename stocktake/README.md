@@ -40,6 +40,7 @@ Nothing is written to Syncro unless you tap a button, and every change is logged
 Menu (☰) → **Make price tickets**. Branded shelf and window tickets in A4, A5, A6 and A7.
 
 - Everything prints on plain A4: one A4, two A5, four A6 or eight A7 per sheet, with dashed cut lines. Print at 100% with "background graphics" on.
+- **Slatwall hook tag**: a small name-and-price tag for the label holder on the end of a hook. Pick "Slatwall hook tag" as the size and type your holder's width and height in mm (45 x 30 to start with). Tags 55mm or wider also carry the barcode.
 - Search for a product and it gets a ticket: headline and selling points cut from the Syncro description (or the Target description when Syncro's is thin), the Syncro retail price inc VAT, and the barcode so the ticket can be scanned at the till.
 - **Add-ons** (antivirus, set-up and data transfer, fitted screen protector...) are Syncro products, so the ticket always shows the till price. Each has "suggest for" words; a new ticket for a laptop or PC gets antivirus and set-up ticked for you. Change the list under "Add-ons you offer".
 - Prices are re-read from Syncro when you print. If a price changes later, the ticket shows **Price changed: print again**.

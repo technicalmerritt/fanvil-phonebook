@@ -85,7 +85,7 @@ $("#tickets").addEventListener("click", (ev) => run(async () => {
   if (ev.target.classList.contains("pick")) { ev.target.checked ? ticked.add(id) : ticked.delete(id); render(); return; }
   if (ev.target.classList.contains("btnEdit")) { openId = openId === id ? null : id; render(); return; }
   if (ev.target.classList.contains("btnSave")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); openId = null; render(); toast("Saved"); return; }
-  if (ev.target.classList.contains("btnPreview")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); render(); window.open(`/tickets/print?ids=${id}&size=${$("#size").value}&style=${$("#style").value}`, "_blank"); return; }
+  if (ev.target.classList.contains("btnPreview")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); render(); window.open(`/tickets/print?ids=${id}&size=${$("#size").value}&style=${$("#style").value}${hookQuery()}`, "_blank"); return; }
   if (ev.target.classList.contains("btnRemove")) { if (!confirm("Remove this ticket? The product stays in Syncro.")) return; ticked.delete(id); openId = null; state = await api("/api/tickets/remove", { productId: id }); render(); return; }
   if (ev.target.classList.contains("btnAi")) {
     ev.target.disabled = true; ev.target.textContent = "Writing…";
@@ -196,11 +196,14 @@ $("#btnPrint").onclick = () => run(async () => {
     await api("/api/tickets/printed", { ids });
     state = await api("/api/tickets");
   } catch (e) { win?.close(); throw e; }
-  const url = `/tickets/print?ids=${ids.join(",")}&size=${$("#size").value}&style=${$("#style").value}&copies=${parseInt($("#copies").value, 10) || 1}`;
+  const url = `/tickets/print?ids=${ids.join(",")}&size=${$("#size").value}&style=${$("#style").value}${hookQuery()}&copies=${parseInt($("#copies").value, 10) || 1}`;
   if (win) win.location = url; else location.href = url;
   render();
 });
-$("#size").onchange = () => { try { localStorage.setItem("st.ticketSize", $("#size").value); } catch { /* private mode */ } };
+const hookQuery = () => ($("#size").value === "hook" ? `&hw=${Number($("#hw").value) || 45}&hh=${Number($("#hh").value) || 30}` : "");
+const showHook = () => { $("#hookDims").hidden = $("#size").value !== "hook"; };
+$("#size").onchange = () => { showHook(); try { localStorage.setItem("st.ticketSize", $("#size").value); } catch { /* private mode */ } };
+for (const id of ["hw", "hh"]) $("#" + id).onchange = () => { try { localStorage.setItem("st." + id, $("#" + id).value); } catch { /* private mode */ } };
 
 // ---------------- start ----------------
 (async () => {
@@ -209,6 +212,8 @@ $("#size").onchange = () => { try { localStorage.setItem("st.ticketSize", $("#si
   let saved = "a5";
   try { saved = localStorage.getItem("st.ticketSize") || "a5"; } catch { /* private mode */ }
   $("#size").value = saved;
+  try { $("#hw").value = localStorage.getItem("st.hw") || 45; $("#hh").value = localStorage.getItem("st.hh") || 30; } catch { /* private mode */ }
+  showHook();
   $("#style").innerHTML = state.styles.map((s) => `<option value="${s.key}">${esc(s.name)}</option>`).join("");
   try { $("#style").value = localStorage.getItem("st.ticketStyle") || "block"; } catch { /* private mode */ }
   $("#style").onchange = () => { try { localStorage.setItem("st.ticketStyle", $("#style").value); } catch { /* private mode */ } };
