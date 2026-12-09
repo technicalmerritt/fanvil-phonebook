@@ -5,16 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1d3557">
   <title>Stock take</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
   <header>
     <button class="title" data-go="scan">Stock take</button>
-    <span id="sessionInfo" class="muted"></span>
     <span class="spacer"></span>
     <button id="btnReview" data-go="review">Review</button>
-    <button id="btnMenu" data-go="menu" aria-label="Menu">☰</button>
+    <a href="/tickets">Tickets</a>
+    <button id="btnMenu" data-go="menu" aria-label="More: settings, Target orders, past stock takes">☰ More</button>
   </header>
+  <div id="sessionInfo"></div>
 
   <main>
     <!-- ============ SCAN ============ -->
@@ -27,16 +31,18 @@
 
       <div id="scanArea" hidden>
         <form id="scanForm" class="scanbar" autocomplete="off">
-          <input id="scan" class="big" placeholder="Scan or type a barcode" enterkeyhint="go" autocapitalize="off" spellcheck="false">
-          <button type="button" id="btnCamera" class="big" aria-label="Camera">📷</button>
+          <input id="scan" class="big" aria-label="Scan or type a barcode" placeholder="Scan or type a barcode" enterkeyhint="go" autocapitalize="off" spellcheck="false">
+          <button type="button" id="btnCamera" class="big" aria-label="Scan with the camera">📷</button>
         </form>
         <div class="chips">
-          <button id="chipShelf" class="chip">Counting in: <b id="shelfVal">tap to set</b></button>
-          <button id="chipMult" class="chip">× <b id="multVal">1</b></button>
+          <button id="chipShelf" class="chip">Area: <b id="shelfVal">tap to set</b></button>
+          <button id="chipMult" class="chip" aria-label="Multipack: how many one scan counts as">× <b id="multVal">1</b></button>
+          <button id="chipQuick" class="chip" aria-pressed="false">Quick count: <b id="quickVal">off</b></button>
           <button id="btnNoBarcode" class="chip">No barcode</button>
         </div>
         <p id="resumeNote" class="muted small" hidden></p>
-        <div id="camWrap" hidden><div id="cam"></div><button id="btnCamClose" class="small">Close camera</button></div>
+        <div id="camWrap" hidden><div id="cam"></div><div class="row"><button id="btnTorch" hidden aria-pressed="false">🔦 Light</button><button id="btnCamClose">Close camera</button></div></div>
+        <div id="held"></div>
         <div id="result"></div>
         <h3 class="muted small" id="recentTitle" hidden>Counted this stock take</h3>
         <ul id="recent" class="list"></ul>
@@ -53,8 +59,8 @@
       <div class="card">
         <h3>Not scanned but Syncro says in stock (<span id="unscannedCount">0</span>)</h3>
         <ul id="areas" class="list small"></ul>
-        <p class="muted small" id="zeroHelp">Use this at the end of a stock take, once you've finished counting. The ticks only matter if you press the red button: it sets the ticked items to 0 in Syncro. Untick anything that really is here. Finishing the stock take doesn't use the ticks.</p>
-        <label class="small"><input type="checkbox" id="tickAll" checked> Tick / untick all</label>
+        <p class="muted small" id="zeroHelp">For the end of a stock take, once you've finished counting. Untick anything that really is here. The ticks do nothing unless you press the red button, which sets the ticked items to 0 in Syncro.</p>
+        <label class="tickrow"><input type="checkbox" id="tickAll" checked> Tick / untick all</label>
         <ul id="unscanned" class="list checks"></ul>
         <button id="btnZero" class="danger">Set ticked items to 0</button>
       </div>
@@ -78,7 +84,7 @@
       <div class="card"><h3>Counted (<span id="countedCount">0</span>)</h3><ul id="counted" class="list"></ul></div>
       <div class="card"><h3>Added new (<span id="createdCount">0</span>)</h3><ul id="created" class="list"></ul></div>
       <div class="card"><h3>Changes made</h3><p class="muted small">Every change to Syncro. Undo puts the old value back.</p><ul id="changes" class="list"></ul></div>
-      <div class="card center"><button id="btnFinish" class="big">Finish stock take</button></div>
+      <div class="card center"><p id="finishSummary" class="small"></p><a id="lnkCsv" class="btn" href="#">Download this stock take as a spreadsheet</a><p></p><button id="btnFinish" class="big">Finish stock take</button></div>
     </section>
 
     <!-- ============ MENU ============ -->
@@ -87,10 +93,11 @@
         <h2>Settings</h2>
         <div id="status" class="small"></div>
         <label>Label size <select id="labelFormat"></select></label>
-        <label class="row"><input type="checkbox" id="quickMode"> Quick count: each scan of a product already in Syncro adds 1 and saves on its own</label>
+        <label class="tickrow"><input type="checkbox" id="quickMode"> <span>Quick count: each scan of a product already in Syncro adds 1 and saves on its own</span></label>
+        <label class="tickrow"><input type="checkbox" id="soundOn"> <span>Beep when a scan is saved, new or goes wrong</span></label>
         <div class="row">
-          <button id="btnSyncProducts">Reload products from Syncro</button>
-          <button id="btnSyncTarget">Reload Target stock list</button>
+          <button id="btnSyncProducts">Refresh products from Syncro</button>
+          <button id="btnSyncTarget">Refresh Target's stock list</button>
         </div>
       </div>
       <div class="card">
@@ -100,22 +107,31 @@
       </div>
       <div class="card">
         <h2>Target baskets</h2>
-        <p class="muted small">Make a Target PO in Syncro (status Open), type <b>BASKET</b> in General Notes. A basket appears on Target's website within a few minutes. It is never submitted for you.</p>
-        <div class="row"><button id="btnPoll">Check now</button></div>
-        <div class="row"><input id="poId" placeholder="Syncro PO id (from its web address)" inputmode="numeric"><button id="btnPreviewPO">Preview basket</button></div>
+        <p class="muted small">Make a Target purchase order in Syncro (status Open) and type <b>BASKET</b> in General Notes. A basket appears on Target's website within a few minutes. It is never submitted for you.</p>
+        <p id="pollStatus" class="small"></p>
+        <div class="row"><button id="btnPoll">Check for BASKET now</button><button id="btnOpenPOs">Show my open Target orders</button></div>
+        <ul id="openPOs" class="list"></ul>
         <div id="poPreview"></div>
+        <h3 class="small muted">Baskets made</h3>
         <ul id="baskets" class="list"></ul>
+        <details><summary>Preview an order by its Syncro number</summary>
+          <div class="row"><input id="poId" aria-label="Syncro purchase order id" placeholder="The number at the end of the order's web address" inputmode="numeric"><button id="btnPreviewPO">Preview</button></div>
+        </details>
       </div>
       <div class="card">
         <h2>Ordered on Target's website?</h2>
         <p class="muted small">Type the Target order number to make the matching Syncro PO.</p>
-        <div class="row"><input id="orderNo" placeholder="Target order number"><button id="btnOrderLookup">Look up</button></div>
+        <div class="row"><input id="orderNo" aria-label="Target order number" placeholder="Target order number"><button id="btnOrderLookup">Look up</button></div>
         <div id="orderPreview"></div>
+      </div>
+      <div class="card">
+        <h2>Past stock takes</h2>
+        <ul id="sessions" class="list small"></ul>
       </div>
     </section>
   </main>
 
-  <div id="toast" hidden></div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
   <input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
   <script src="/vendor/html5-qrcode.min.js" defer></script>
   <script src="/app.js" defer></script>

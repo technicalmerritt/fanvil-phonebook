@@ -14,11 +14,13 @@ Nothing is written to Syncro unless you tap a button (or, for baskets, type `BAS
 ### Stock take
 1. Open it: **counter PC** `http://<truenas-ip>:3000`, **phone** `https://<truenas-ip>:3443` (see "Phone camera" below).
 2. Tap **Start stock take**. It stays open until you tap **Finish**, so you can spread it over several days and switch between phone and PC.
-3. Tap **Counting in** and type where you are (e.g. `iPhone drawer 3`). Products you count get that as their location in Syncro if they haven't got one; if they already have a different one, it asks first.
-   - **Small stock takes are fine.** Do one drawer or one wall at a time: start a stock take (name it, e.g. "iPhone screens"), set **Counting in**, count, then **Finish**. Review only offers to zero products in the areas you chose, never the rest of the shop. With no area set, Review covers the whole shop.
+3. Tap **Area** and type where you are (e.g. `iPhone drawer 3`). Products you count get that as their location in Syncro if they haven't got one; if they already have a different one, it asks once for that area and uses your answer for the rest.
+   - **Small stock takes are fine.** Do one drawer or one wall at a time: start a stock take (name it, e.g. "iPhone screens"), set the **Area**, count, then **Finish**. Review only offers to zero products in the areas you chose, never the rest of the shop. With no area set, Review covers the whole shop.
    - **Interrupted?** The stock take stays open. The scan screen shows what you counted last, where, and when.
 4. Scan an item:
-   - **In Syncro:** type how many there are and press **Enter** (or tap **Save**). The first save *sets* the quantity. Scanning the same item again *adds* to it, so you can also scan items one at a time.
+   - **In Syncro:** type how many there are and press **Enter** (or tap **Save**). The first save *sets* the quantity. Scanning the same item again *adds* to it, so you can also scan items one at a time. Under the count it says what Syncro has now and what saving will make it, and warns if that's a big change. **+** and **−** change the count by one.
+   - **Scanned the next item before saving this one?** Nothing is lost and nothing is saved behind your back. The app beeps and asks: **Save it and carry on**, or **Don't count it**. The next item then comes up by itself. A scan is always treated as a scan, even if the cursor was in the count box or a name box.
+   - **Counted wrong?** Scan or tap the item again and tap **Counted wrong? Change the total**. Type the right total and Syncro is corrected by the difference.
    - **Not in Syncro:** the form fills itself in from Target or the barcode database. Check it, tap the supplier and tap **Add to Syncro**. If nothing is found, tap **📷 Photo of the box** and the details are read off the packaging.
    - **Same part from another supplier** (e.g. an iPhone 12 screen that usually comes from Replacebase, but this one's from MobileSentrix): tap **Already in Syncro… find it**, search, then tap **Same part, add as extra barcode**. From then on both boxes count as the one product, with your one price.
    - **Don't know the cost?** Leave cost and retail blank and keep scanning. It goes on the **Needs a price** list on the Review screen (see below).
@@ -28,12 +30,16 @@ Nothing is written to Syncro unless you tap a button (or, for baskets, type `BAS
    - **Same barcode on two products:** you'll be asked which one it is, and can switch the others off.
    - **Laptops and other serialised items:** scan or type each serial number.
 5. Made a mistake? Every save shows **Undo** for a few seconds, and everything is on the **Review** screen.
+   - **Sounds:** a short beep means saved, two notes mean a new item, a low buzz means something needs you. Switch them off under **☰ More**.
+   - **Camera:** it stays open between items, and has a torch button on phones that allow it. The screen stays awake while a stock take is open.
 6. **Pricing new items in one go:** on **Review → Needs a price**, tap **Copy list for Claude in Chrome**. On the PC, log in to the supplier's website, paste the list into the Claude side panel, and it fills in your cost for each item. Paste its table back into the box, tap **Check**, then **Save prices to Syncro**. Retail is suggested from cost if Claude leaves it blank. Each price change can be undone.
 7. When you're done, tap **Review**:
    - **Not scanned but in stock:** things Syncro thinks you have that you didn't scan. Untick anything that really is there, then tap **Set ticked items to 0**.
-   - Tap **Finish stock take**.
+   - Tap **Finish stock take**. **Download this stock take as a spreadsheet** gives you every product counted, what Syncro said before and the value. Old stock takes are listed under **☰ More → Past stock takes**.
 
-**Quick count** (Settings ☰): each scan of a known item adds 1 and saves on its own, with no tap. Handy for shelves of single items. It's off by default.
+**Quick count** (the chip on the scan screen, or ☰ More): each scan of a known item adds 1 and saves on its own, with no tap. Handy for shelves of single items. It's off by default.
+
+**On your phone's home screen:** open the app in the phone's browser, then *Add to Home Screen* from the browser's menu. It opens full screen with its own icon.
 
 ### Price tickets
 
@@ -63,7 +69,7 @@ Menu (☰) → **Make price tickets**. Branded shelf and window tickets in A4, A
 
 ### Target baskets
 1. In Syncro, make a PO for **Target Components**, status **Open**, add the products, and type `BASKET` in **General Notes**.
-2. Within 5 minutes the notes change to `BASKET SENT` with Target's reference and any warnings (out of stock, price changed, items it couldn't match). You also get an email. Only items it is sure about go in: an item Target doesn't recognise, or one it could only find by searching, is left out and listed in the notes. To check a guess and include it, use ☰ → Target baskets → **Preview** and send from there.
+2. Within 5 minutes the notes change to `BASKET SENT` with Target's reference and any warnings (out of stock, price changed, items it couldn't match). You also get an email. Only items it is sure about go in: an item Target doesn't recognise, or one it could only find by searching, is left out and listed in the notes. To check a guess and include it, use ☰ More → Target baskets → **Show my open Target orders**, tap **Preview** next to the order and send from there.
 3. Log in to Target, check the basket and place the order. Set the PO to **Ordered**.
 4. A few times a day the app asks Target for the order status. When it's dispatched, **Delivery Tracking** is filled in and the date goes in the notes.
    - If the website gives your order a different number to the basket reference, add a line `Target order: 1234567` to the PO notes.
@@ -71,7 +77,7 @@ Menu (☰) → **Make price tickets**. Branded shelf and window tickets in A4, A
 
 The Target baskets screen shows when the app last checked for `BASKET` and anything that went wrong.
 
-**Ordered straight on Target's website?** Settings ☰ → *Ordered on Target's website?* → type the order number → **Create the Syncro PO**.
+**Ordered straight on Target's website?** ☰ More → *Ordered on Target's website?* → type the order number → **Create the Syncro PO**.
 
 ---
 

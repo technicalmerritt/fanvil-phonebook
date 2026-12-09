@@ -11,19 +11,38 @@ let ticked = new Set();
 let openId = null;
 
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let r;
+  try { r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  catch { throw new Error("Can't reach the stock take app. Check you're on the shop Wi-Fi, then try again."); }
   if (r.status === 401) { location.href = "/login"; throw new Error("Log in"); }
-  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
-  if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
+  const j = await r.json().catch(() => ({ error: "The app gave an answer that couldn't be read. Try again." }));
+  if (!r.ok || j.error) throw new Error(j.error || "Something went wrong. Try again.");
   return j;
 }
 let toastTimer;
-function toast(msg) {
+/** Problems stay on screen until closed; the rest clear by themselves. */
+function toast(msg, kind = "ok") {
   const t = $("#toast");
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 3500);
+  t.className = kind;
+  t.setAttribute("role", kind === "bad" ? "alert" : "status");
+  t.innerHTML = `<span>${esc(msg)}</span>`;
+  if (kind === "bad") { const x = document.createElement("button"); x.textContent = "Close"; x.onclick = () => (t.hidden = true); t.appendChild(x); }
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  if (kind !== "bad") toastTimer = setTimeout(() => (t.hidden = true), Math.max(4000, msg.length * 70));
 }
-async function run(fn) { try { return await fn(); } catch (e) { toast(e.message); } }
+async function run(fn) { try { return await fn(); } catch (e) { toast(e.message, "bad"); } }
+/** A yes/no question in the page, not the browser's small pop-up. */
+function sure(title, text, ok = "Yes") {
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog");
+    d.className = "sheet";
+    d.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><p>${esc(text)}</p><div class="row"><button value="cancel">Cancel</button><button value="ok" class="primary">${esc(ok)}</button></div></form>`;
+    document.body.appendChild(d);
+    d.addEventListener("close", () => { const v = d.returnValue === "ok"; d.remove(); resolve(v); });
+    d.showModal();
+  });
+}
 const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 // ---------------- tickets ----------------
@@ -39,7 +58,7 @@ function render() {
     if (t.quantity <= 0) notes.push(`<span class="badge">None in stock</span>`);
     if (t.data.banner) notes.push(`<span class="badge warn">${esc(t.data.banner)}</span>`);
     return `<li class="tk" data-id="${t.id}">
-      <input type="checkbox" class="pick" ${ticked.has(t.id) ? "checked" : ""} ${t.gone ? "disabled" : ""}>
+      <input type="checkbox" class="pick" aria-label="Print ${esc(t.data.headline)}" ${ticked.has(t.id) ? "checked" : ""} ${t.gone ? "disabled" : ""}>
       <div class="grow"><div class="name"><b>${esc(t.data.headline)}</b></div>
         <div class="muted small">${esc(t.name)}${t.location ? ` · ${esc(t.location)}` : ""} · ${t.addons.length} add-on(s)</div><div>${notes.join("")}</div></div>
       <div class="qty">${money(t.price)}</div>
@@ -64,7 +83,7 @@ function editor(t) {
     </div>
     <div class="row">
       <label>Model / part code (optional) <input class="eCode" maxlength="30" placeholder="e.g. 83A100H9UK" value="${esc(d.code ?? "")}"></label>
-      <label class="row" style="align-self:end"><input type="checkbox" class="eExtras" ${d.extras ? "checked" : ""} style="width:auto"> Show the accessories bar</label>
+      <label class="row" style="align-self:end"><input type="checkbox" class="eExtras" ${d.extras ? "checked" : ""}> Show the accessories bar</label>
     </div>
     <label>Deal banner (leave blank for none) <input class="eBanner" list="dealList" maxlength="24" placeholder="e.g. SALE" value="${esc(d.banner ?? "")}"></label>
     <label>Size when its display area is printed <select class="eSize">${[["", "Decide for me (A5 for big items, A6 for the rest)"], ["a4", "A4"], ["a5", "A5"], ["a6", "A6"], ["a7", "A7"]].map(([v, n]) => `<option value="${v}" ${(d.size || "") === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>
@@ -97,7 +116,7 @@ $("#tickets").addEventListener("click", (ev) => run(async () => {
   if (ev.target.classList.contains("btnEdit")) { openId = openId === id ? null : id; render(); return; }
   if (ev.target.classList.contains("btnSave")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); openId = null; render(); toast("Saved"); return; }
   if (ev.target.classList.contains("btnPreview")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); render(); window.open(`/tickets/print?ids=${id}&size=${$("#size").value}&style=${$("#style").value}${hookQuery()}`, "_blank"); return; }
-  if (ev.target.classList.contains("btnRemove")) { if (!confirm("Remove this ticket? The product stays in Syncro.")) return; ticked.delete(id); openId = null; state = await api("/api/tickets/remove", { productId: id }); render(); return; }
+  if (ev.target.classList.contains("btnRemove")) { if (!(await sure("Remove this ticket?", "The product stays in Syncro. Only the ticket and its wording go.", "Remove"))) return; ticked.delete(id); openId = null; state = await api("/api/tickets/remove", { productId: id }); render(); return; }
   if (ev.target.classList.contains("btnAi")) {
     ev.target.disabled = true; ev.target.textContent = "Writing…";
     try { const r = await api("/api/tickets/ai", { productId: id }); $(".eHead", li).value = r.headline; $(".eBullets", li).value = r.bullets.join("\n"); toast("Check the wording, then Save"); }
@@ -112,7 +131,7 @@ function searchBox(input, list, onPick) {
     const q = input.value.trim();
     if (q.length < 2) { list.innerHTML = ""; return; }
     const hits = await api(`/api/search?q=${encodeURIComponent(q)}`);
-    list.innerHTML = hits.length ? hits.slice(0, 12).map((p) => `<li class="hit" data-id="${p.id}" data-name="${esc(p.description && p.description.length <= 60 ? p.description : p.name)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="muted small">${esc((p.description || "").slice(0, 90))}</div></div><div class="qty">${money(p.price_retail)}</div></li>`).join("") : `<li class="muted">Nothing found</li>`;
+    list.innerHTML = hits.length ? hits.slice(0, 12).map((p) => `<li class="hit" data-id="${p.id}" data-name="${esc(p.description && p.description.length <= 60 ? p.description : p.name)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="muted small">${esc((p.description || "").slice(0, 90))}</div></div><div class="qty">${money(p.price_retail)}</div><button class="small">Add</button></li>`).join("") : `<li class="muted">Nothing found</li>`;
   })));
   list.addEventListener("click", (ev) => { const li = ev.target.closest("li[data-id]"); if (li) { onPick(Number(li.dataset.id), li.dataset.name); input.value = ""; list.innerHTML = ""; } });
 }
@@ -190,16 +209,16 @@ function pickFromLogo(quiet) {
   if (!cols.length) { if (!quiet) toast("Couldn't read colours from the logo. Pick them by hand."); return false; }
   $("#bPrimary").value = cols[0];
   $("#bAccent").value = cols[1] || cols[0];
-  $("#swatches").innerHTML = `<span class="muted small">In your logo (tap to use as the main colour, hold Shift for highlight):</span>` + cols.map((c) => `<span class="sw" title="${c}" data-c="${c}" style="background:${c}"></span>`).join("");
+  $("#swatches").innerHTML = `<span class="muted small" style="flex-basis:100%">Colours in your logo. Use one as:</span>` + cols.map((c, i) => `<span class="swgroup"><span class="sw" style="background:${c}" role="img" aria-label="Logo colour ${i + 1}"></span><button data-c="${c}" data-to="bPrimary" aria-label="Use logo colour ${i + 1} as the main colour">Main</button><button data-c="${c}" data-to="bAccent" aria-label="Use logo colour ${i + 1} as the highlight colour">Highlight</button></span>`).join("");
   return true;
 }
 $("#btnFromLogo").onclick = () => { if (pickFromLogo(false)) toast("Colours picked. Tap Save branding to keep them."); };
-$("#swatches").addEventListener("click", (ev) => { const c = ev.target.dataset.c; if (c) $(ev.shiftKey ? "#bAccent" : "#bPrimary").value = c; });
+$("#swatches").addEventListener("click", (ev) => { const b = ev.target.closest("button[data-c]"); if (b) { $(`#${b.dataset.to}`).value = b.dataset.c; toast("Colour set. Tap Save branding to keep it."); } });
 
 // ---------------- print ----------------
 $("#btnPrint").onclick = () => run(async () => {
   const ids = state.tickets.filter((t) => ticked.has(t.id) && !t.gone).map((t) => t.id);
-  if (!ids.length) return toast("Tick the tickets to print first");
+  if (!ids.length) return toast("Tick the tickets to print first", "attn");
   await printTickets(ids, $("#size").value, parseInt($("#copies").value, 10) || 1);
 });
 async function printTickets(ids, size, copies = 1) {
@@ -225,7 +244,7 @@ for (const id of ["hw", "hh"]) $("#" + id).onchange = () => { try { localStorage
 const tickedIds = () => state.tickets.filter((t) => ticked.has(t.id)).map((t) => t.id);
 const setBanner = (banner) => run(async () => {
   const ids = tickedIds();
-  if (!ids.length) return toast("Tick the tickets first");
+  if (!ids.length) return toast("Tick the tickets first", "attn");
   state = await api("/api/tickets/banner", { ids, banner }); render();
   toast(banner ? `"${banner}" banner on ${ids.length} ticket(s)` : `Banner taken off ${ids.length} ticket(s)`);
 });
@@ -296,6 +315,14 @@ $("#btnArea").onclick = () => run(async () => {
   $("#style").innerHTML = state.styles.map((s) => `<option value="${s.key}">${esc(s.name)}</option>`).join("");
   try { $("#style").value = localStorage.getItem("st.ticketStyle") || "block"; } catch { /* private mode */ }
   $("#style").onchange = () => { try { localStorage.setItem("st.ticketStyle", $("#style").value); } catch { /* private mode */ } };
+  // On a phone the print choices fold away into one line, so the bar doesn't cover the list.
+  const sum = () => {
+    const pick = (id) => ($(id).selectedOptions[0]?.textContent || "").replace(/\s*\(.*\)/, "");
+    $("#printSum").textContent = `${pick("#size")}${$("#orientRow").hidden ? "" : `, ${pick("#orient").toLowerCase()}`}, ${pick("#style")}${Number($("#copies").value) > 1 ? `, ${$("#copies").value} copies` : ""} (change)`;
+  };
+  $("#printOpts").open = matchMedia("(min-width: 900px)").matches;
+  $("#printOpts").addEventListener("change", sum);
+  sum();
   render(); renderAddons(); renderBrand(); renderTheme();
   await run(async () => { ({ areas, kinds } = await api("/api/tickets/areas")); renderAreas(); });
 })();

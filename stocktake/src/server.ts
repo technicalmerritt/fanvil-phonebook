@@ -39,7 +39,7 @@ const app = new Hono();
 // ---------------- optional password ----------------
 const authToken = cfg.appPassword ? crypto.createHash("sha256").update(`tm-stocktake:${cfg.appPassword}`).digest("hex") : "";
 app.use("*", async (c, next) => {
-  if (!cfg.appPassword || c.req.path === "/healthz" || c.req.path === "/login") return next();
+  if (!cfg.appPassword || c.req.path === "/healthz" || c.req.path === "/login" || /^\/(manifest\.webmanifest|icon(-\d+)?\.(svg|png))$/.test(c.req.path)) return next();
   if (getCookie(c, "tmst") === authToken) return next();
   if (c.req.path.startsWith("/api/")) return c.json({ error: "Log in first" }, 401);
   return c.redirect("/login");
@@ -79,6 +79,9 @@ app.get("/healthz", (c) => c.text("ok"));
 app.get("/", file(path.join(ROOT, "public/index.html"), "text/html; charset=utf-8"));
 app.get("/app.js", file(path.join(ROOT, "public/app.js"), "text/javascript; charset=utf-8"));
 app.get("/app.css", file(path.join(ROOT, "public/app.css"), "text/css; charset=utf-8"));
+for (const [url, type] of [["manifest.webmanifest", "application/manifest+json"], ["icon.svg", "image/svg+xml"], ["icon-180.png", "image/png"], ["icon-192.png", "image/png"], ["icon-512.png", "image/png"]] as const) {
+  app.get(`/${url}`, file(path.join(ROOT, "public", url), type));
+}
 app.get("/tickets", file(path.join(ROOT, "public/tickets.html"), "text/html; charset=utf-8"));
 app.get("/tickets.js", file(path.join(ROOT, "public/tickets.js"), "text/javascript; charset=utf-8"));
 app.get("/vendor/html5-qrcode.min.js", file(path.join(ROOT, "node_modules/html5-qrcode/html5-qrcode.min.js"), "text/javascript"));
@@ -184,6 +187,7 @@ app.post(
       replaceLocation: b.replaceLocation === true,
       serials: Array.isArray(b.serials) ? b.serials.map(String) : undefined,
       key: typeof b.key === "string" ? b.key.slice(0, 64) : undefined,
+      exact: b.exact === true,
     });
   }),
 );
@@ -399,6 +403,12 @@ app.post("/api/baskets/poll", api(async () => {
   const off = basketsOff(deps);
   if (off) throw new Error(off);
   return { baskets: await pollBaskets(deps), tracking: await pollTracking(deps) };
+}));
+// Open Target POs, to pick from rather than typing an id. Read-only.
+app.get("/api/baskets/open", api(async () => {
+  const pos = await syncro.listPurchaseOrders({ status: "open", vendor_id: cfg.syncro.targetVendorId });
+  const made = new Map((db.prepare("SELECT po_id, state FROM baskets").all() as { po_id: number; state: string }[]).map((r) => [r.po_id, r.state]));
+  return pos.slice(0, 40).map((p) => ({ id: p.id, number: p.number, lines: p.line_items?.length ?? null, basket: made.get(p.id) ?? null, notes: (p.general_notes ?? "").split(/\r?\n/)[0]?.slice(0, 80) ?? "" }));
 }));
 app.post("/api/baskets/preview", api(async (c) => {
   const po = await syncro.getPurchaseOrder(Number((await body(c)).poId));

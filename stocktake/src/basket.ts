@@ -362,7 +362,7 @@ export async function previewImport(d: BasketDeps, orderNumber: string) {
       : lines.some((l) => !l.product_id)
         ? "Some items aren't in Syncro yet. Scan them in with the stock take screen first, or they'll be left off the PO."
         : "All items matched.";
-  const { request: _request, raw: _raw, ...status } = s; // the request holds the Target codes: never sent to the browser
+  const { request: _request, ...status } = s; // the request holds the Target codes: never sent to the browser
   return { status, lines, message };
 }
 

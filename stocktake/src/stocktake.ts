@@ -282,6 +282,7 @@ export interface SaveInput {
   replaceLocation?: boolean; // product already has a different location: owner said yes, change it
   serials?: string[];
   key?: string; // made by the screen for each save; sent again unchanged when it retries the same save
+  exact?: boolean; // correcting a miscount: qty is the right total for this stock take, not more to add
 }
 
 export interface SaveResult {
@@ -340,8 +341,10 @@ async function saveCountNow(d: Deps, inp: SaveInput): Promise<SaveResult> {
   const again = key ? started.get(key) : undefined;
   const mode: "set" | "add" = again?.mode ?? (prev ? "add" : "set");
   const oldQty = again?.oldQty ?? p.quantity;
-  const newQty = again?.newQty ?? (mode === "set" ? counted : oldQty + counted);
-  const newCounted = again?.newCounted ?? (mode === "set" ? counted : prev!.counted + counted);
+  // Correcting a count already made: Syncro moves by the difference, so sales since the first count still stand.
+  const fix = Boolean(inp.exact && prev && !serials.length);
+  const newQty = again?.newQty ?? (fix ? Math.max(0, oldQty + counted - prev!.counted) : mode === "set" ? counted : oldQty + counted);
+  const newCounted = again?.newCounted ?? (fix || mode === "set" ? counted : prev!.counted + counted);
   if (key) started.set(key, { oldQty, newQty, newCounted, mode, at: Date.now() });
   const warnings: string[] = [];
   const changeIds: number[] = [];

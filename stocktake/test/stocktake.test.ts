@@ -330,6 +330,19 @@ describe("safety found in review", () => {
     await expect(st.createProduct(deps, { sessionId: sid, name: "X", barcode: "777", qty: 5012345678900, supplier: "other" } as any)).rejects.toThrow(/too many/);
     expect(syncro.calls.filter((c) => c.op === "create").length).toBe(made);
   });
+  it("correcting a miscount changes the total, and Syncro by the difference", async () => {
+    const sid = start();
+    await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 30 }); // meant 3
+    expect(syncro.data.get(2)!.quantity).toBe(30);
+    const r = await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 3, exact: true });
+    expect(r.newQty).toBe(3);
+    expect(syncro.data.get(2)!.quantity).toBe(3);
+    expect(st.sessionCount(db, sid, 2)!.counted).toBe(3);
+    // stock sold since the count stays sold: Syncro 3 -> 2, corrected to 5 means +2
+    syncro.data.get(2)!.quantity = 2;
+    await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 5, exact: true });
+    expect(syncro.data.get(2)!.quantity).toBe(4);
+  });
   it("never lowers a retail price already in Syncro", async () => {
     const before = syncro.data.get(2)!.price_retail; // 9.99
     const t = st.parsePriceTable(db, cfg, "2 | 4.00 | 7.99");
