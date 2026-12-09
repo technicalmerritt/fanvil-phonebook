@@ -96,7 +96,7 @@ export async function syncProducts(db: DB, syncro: SyncroClient): Promise<number
   // Products gone from Syncro drop out, but only when the refresh looks whole: if it came back with far fewer
   // products than before (a cut-off download), nothing is removed and the next refresh sorts it out.
   const before = (db.prepare("SELECT count(*) AS n FROM products").get() as { n: number }).n;
-  if (seen.size > 0 && seen.size >= before * 0.9 - 5) db.prepare("DELETE FROM products WHERE synced_at < ?").run(started);
+  if (seen.size > 0 && (seen.size >= before * 0.9 || before - seen.size <= 3)) db.prepare("DELETE FROM products WHERE synced_at < ?").run(started);
   else if (seen.size > 0) log.warn("products.sync_short", { seen: seen.size, before });
   kvSet(db, "products_synced_at", now());
   return seen.size;
