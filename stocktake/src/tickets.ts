@@ -481,7 +481,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .sheet{width:210mm;height:297mm;background:#fff;margin:8mm auto;display:grid;${isHook ? "padding:5mm;align-content:start;" : ""}grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
     .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm;${per === 1 ? "" : "outline:.2mm dashed #999;outline-offset:-.1mm;"}}
     .t{--u:${((f.w - pad * 2) / 100) * (f.layout === "wide" ? 0.5 : 1)}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
-      width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;border-radius:calc(var(--u)*3.5)}
+      width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;--r:calc(var(--u)*4);border-radius:var(--r)}
     .t.tall{grid-template:auto 1fr auto auto auto/1fr}
     .t.wide{grid-template:auto 1fr auto auto/1.12fr 1fr}
     .wide .hd,.wide .ft,.wide .xb{grid-column:1/3}.wide .buy{grid-column:2;grid-row:2;justify-content:center}.wide .mid{grid-column:1;grid-row:2}
@@ -499,7 +499,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .specs b{letter-spacing:-.015em}.specs span{font-size:max(12pt,.71em);margin-top:.12em}
     .ic{width:1.15em;height:1.15em;flex:none;margin-top:.02em;color:var(--ic)}
     .pc{font-size:max(12pt,3em);font-weight:600;margin-top:.7em;letter-spacing:.02em}
-    .xb{padding:calc(var(--u)*2) calc(var(--u)*5);background:var(--a);color:var(--ai);font-size:max(12pt,calc(var(--u)*3.4));line-height:1.25}
+    .xb{margin:0 0 calc(var(--u)*3);border-radius:var(--r);padding:calc(var(--u)*2.4) calc(var(--u)*5);background:var(--a);color:var(--ai);font-size:max(12pt,calc(var(--u)*3.4));line-height:1.25}
     .xb b{text-transform:uppercase;letter-spacing:.04em}
     .buy{display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
     .pr{padding:calc(var(--u)*3) calc(var(--u)*5)}
@@ -510,7 +510,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .now sup{font-size:.42em;line-height:1;margin-top:.12em;letter-spacing:-.02em}.now .pp{margin-left:.04em}
     .now small{font-size:.32em;letter-spacing:-.02em;line-height:1.1}
     .vat{font-size:max(12pt,calc(var(--u)*3.3));font-weight:600;margin-top:calc(var(--u)*1.2)}
-    .ex{margin:0 calc(var(--u)*4) calc(var(--u)*3.5);padding:calc(var(--u)*2.6) calc(var(--u)*3.5);border-radius:calc(var(--u)*2.5);background:var(--a);color:var(--ai)}
+    .ex{margin:0 0 calc(var(--u)*3);padding:calc(var(--u)*2.6) calc(var(--u)*5);border-radius:var(--r);background:var(--a);color:var(--ai)}
     .ex h2{font-size:max(12pt,calc(var(--u)*3));text-transform:uppercase;letter-spacing:.08em;margin-bottom:calc(var(--u)*.6)}
     .ex .row{display:flex;align-items:center;gap:calc(var(--u)*2);padding:calc(var(--u)*1.4) 0}
     .ex .row+.row{border-top:.3mm solid currentColor}
@@ -529,7 +529,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .a7 .hd{padding:calc(var(--u)*2.5) calc(var(--u)*4)}.a7 .logo{height:7mm}
     .a7 .mid{padding:calc(var(--u)*3) calc(var(--u)*4)}.a7 .pr{padding:calc(var(--u)*2) calc(var(--u)*4)}
     .a7 .specs{gap:.8em 1.2em;margin-top:1.8em}
-    .a7 .ex{margin:0 calc(var(--u)*3) calc(var(--u)*2);padding:calc(var(--u)*1.2) calc(var(--u)*3)}
+    .a7 .ex{margin:0 0 calc(var(--u)*2);padding:calc(var(--u)*1.2) calc(var(--u)*4)}
     .a7 .now{font-size:calc(var(--u)*27)}
     /* slatwall hook tag */
     .hk{--a:${accent};--ai:${inkOn(accent)};width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#000}
@@ -556,7 +556,10 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     /* Colour block: main colour behind the name and points */
     .block .hd,.block .mid{background:var(--p);color:var(--pi)}
     .block .hd{padding-bottom:calc(var(--u)*1)}.block.wide .hd{padding-bottom:calc(var(--u)*3)}
-    .block.tall .mid{border-radius:0 0 calc(var(--u)*5) calc(var(--u)*5)}
+    .block.tall .mid{border-radius:0 0 var(--r) var(--r)}
+    .block.wide .mid{border-radius:0 0 var(--r) 0}
+    .block.wide .hd{border-bottom-right-radius:var(--r)}
+    .wide .ex{margin-left:calc(var(--u)*3)}.wide .xb{margin-top:calc(var(--u)*3)}
     .block{--ic:${contrast(accent, primary) >= 3 ? accent : inkOn(primary)}}
     .block .ft{border-top-color:#bbb}
     /* Plain: black on white with a black frame */
@@ -565,7 +568,8 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .plain .now{color:#000}.plain .was em{background:#000;color:#fff}
     .plain .specs{gap:1.2em}.plain .specs li{background:#eceff3;border-radius:.37em;padding:.37em .44em}
     .plain .pr{border-top:.6mm solid #000}.plain.wide .pr{border-top:0}.plain.wide .buy{border-left:.6mm solid #000}
-    .plain .ex,.plain .xb{background:#000;color:#fff}.plain{--ic:var(--pt)}
+    .plain .ex,.plain .xb{background:#000;color:#fff;margin-left:calc(var(--u)*5);margin-right:calc(var(--u)*5);padding-left:calc(var(--u)*3.5);padding-right:calc(var(--u)*3.5)}
+    .plain.wide .ex{margin-left:calc(var(--u)*4);margin-right:calc(var(--u)*4)}.plain.wide .xb{margin-top:calc(var(--u)*1)}.plain{--ic:var(--pt)}
     .plain .ft{border-top:.6mm solid #000}
     @media print{body{background:#fff}.noprint{display:none}.sheet{margin:0}}`;
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Price tickets</title>
