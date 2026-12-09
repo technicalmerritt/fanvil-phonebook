@@ -42,7 +42,7 @@ export interface SupplierDef {
 }
 
 /**
- * "Target:612345,TechPoint:732067,MobileSentrix:,Other:" -> supplier buttons.
+ * "Target:612345,TechPoint:732067,MobileSentrix:,iParts4u:723192,Other:" -> supplier buttons.
  * Order is the button order. A blank id means "no Syncro vendor yet".
  */
 export function parseSuppliers(s: string): SupplierDef[] {
@@ -63,7 +63,7 @@ export function parseSuppliers(s: string): SupplierDef[] {
 // Vendor ids checked against the live Syncro account (Nov 2026) from product SKUs and PO history:
 // Target 612345 (*TCL*- POs), TechPoint 732067 (**TD**-), Replacebase 426311 (R-). (iParts4u is 723192 if wanted.)
 // MobileSentrix has no POs or products yet: put its vendor id in SUPPLIERS once it exists in Syncro.
-const DEFAULT_SUPPLIERS = "Target:612345,TechPoint:732067,Replacebase:426311,MobileSentrix:,Other:";
+const DEFAULT_SUPPLIERS = "Target:612345,TechPoint:732067,Replacebase:426311,MobileSentrix:,iParts4u:723192,Other:";
 
 export function loadConfig() {
   const dataDir = env("DATA_DIR", "./data");

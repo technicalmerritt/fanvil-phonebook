@@ -118,7 +118,7 @@ All settings are listed in `.env.example`. The important ones:
 
 | Setting | What it does |
 | --- | --- |
-| `SUPPLIERS` | Supplier buttons and their Syncro vendor IDs: `Target:612345,TechPoint:732067,Replacebase:426311,MobileSentrix:,Other:`. **MobileSentrix doesn't exist as a vendor in Syncro yet.** Add it (Syncro → Vendors), then put its ID after `MobileSentrix:`. iParts4u is vendor `723192` if you want it back. |
+| `SUPPLIERS` | Supplier buttons and their Syncro vendor IDs: `Target:612345,TechPoint:732067,Replacebase:426311,MobileSentrix:,iParts4u:723192,Other:`. **MobileSentrix doesn't exist as a vendor in Syncro yet.** Add it (Syncro → Vendors), then put its ID after `MobileSentrix:`. iParts4u is vendor `723192`. |
 | `PRICING_TIERS` | Suggested retail price = cost ex VAT × markup × VAT, rounded up to £x.99, minimum `PRICE_MIN_RETAIL`. The default tiers were fitted to your 2,104 feed products and land within about 5% of the feed's prices. If you paste the feed project's exact rules here, they'll match exactly. |
 | `TARGET_FEED_FILE` | If the feed project keeps Target's product file (CSV) on the NAS, mount it and point this at it. Barcode lookups then work offline and cover every Target product. |
 | `BARCODE_PROVIDER` | `upcitemdb` (free), `barcodelookup` or `goupc` (paid, needs `BARCODE_API_KEY`), or `none`. |

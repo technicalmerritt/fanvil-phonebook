@@ -15,7 +15,7 @@ services:
       SYNCRO_API_TOKEN: "paste-token-here"
       TARGET_ACCOUNT: "paste-account-code"
       TARGET_SECURITY_CODE: "paste-xml-security-code"
-      SUPPLIERS: "Target:612345,TechPoint:732067,Replacebase:426311,MobileSentrix:,Other:"
+      SUPPLIERS: "Target:612345,TechPoint:732067,Replacebase:426311,MobileSentrix:,iParts4u:723192,Other:"
       BARCODE_PROVIDER: upcitemdb
       BARCODE_API_KEY: ""
       ANTHROPIC_API_KEY: ""
