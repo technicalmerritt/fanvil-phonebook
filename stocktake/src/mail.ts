@@ -12,6 +12,9 @@ export async function sendMail(cfg: Config["mail"], subject: string, text: strin
       secure: cfg.port === 465,
       requireTLS: cfg.port === 587,
       auth: { user: cfg.user, pass: cfg.pass },
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 30_000,
     });
     await t.sendMail({ from: cfg.from, to: cfg.to, subject, text });
     return true;

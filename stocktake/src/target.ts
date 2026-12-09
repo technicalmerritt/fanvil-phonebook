@@ -67,7 +67,16 @@ export function sanitise(s: string): string {
     .trim();
 }
 
-export function buildRequest(account: string, securitycode: string, action: string, extra: [string, string][] = []): string {
+/** Hides the account and security codes in request XML before it is stored or shown. */
+export function maskXml(xml: string): string {
+  return xml.replace(/<(account|securitycode)>[\s\S]*?<\/\1>/gi, "<$1>***</$1>");
+}
+
+/**
+ * extra values are always cleaned (no value can carry tags of its own). rawBlocks are whole XML blocks
+ * built by this module only (order lines), never from anything typed in.
+ */
+export function buildRequest(account: string, securitycode: string, action: string, extra: [string, string][] = [], rawBlocks: string[] = []): string {
   const lines = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<tcrequest>`,
@@ -75,7 +84,8 @@ export function buildRequest(account: string, securitycode: string, action: stri
     `<securitycode>${sanitise(securitycode)}</securitycode>`,
     `<action>${action}</action>`,
   ];
-  for (const [tag, value] of extra) lines.push(value.startsWith("<") ? `<${tag}>${value}</${tag}>` : `<${tag}>${sanitise(value)}</${tag}>`);
+  for (const [tag, value] of extra) lines.push(`<${tag}>${sanitise(value)}</${tag}>`);
+  lines.push(...rawBlocks);
   lines.push(`</tcrequest>`);
   return lines.join("\n");
 }
@@ -92,13 +102,24 @@ export function buildOrderRequest(
     [ORDER_TAGS.customerRef, order.customerRef.slice(0, 30)],
   ];
   if (order.deliveryMethod) extra.push([ORDER_TAGS.deliveryMethod, order.deliveryMethod]);
+  const blocks: string[] = [];
   for (const l of order.lines) {
-    const q = Math.max(1, Math.floor(l.quantity));
-    extra.push([ORDER_TAGS.line, `<${ORDER_TAGS.lineCode}>${sanitise(l.stockcode)}</${ORDER_TAGS.lineCode}><${ORDER_TAGS.lineQty}>${q}</${ORDER_TAGS.lineQty}>`]);
+    const q = Math.floor(Number(l.quantity));
+    if (!Number.isFinite(q) || q < 1) throw new Error(`Bad quantity for ${l.stockcode}`);
+    blocks.push(`<${ORDER_TAGS.line}><${ORDER_TAGS.lineCode}>${sanitise(l.stockcode)}</${ORDER_TAGS.lineCode}><${ORDER_TAGS.lineQty}>${q}</${ORDER_TAGS.lineQty}></${ORDER_TAGS.line}>`);
   }
-  const xml = buildRequest(account, securitycode, "ORDER", extra);
-  if (/<orderaction>\s*SUBMIT/i.test(xml)) throw new Error("Refusing to send SUBMIT");
+  const xml = buildRequest(account, securitycode, "ORDER", extra, blocks);
+  assertSafe(xml);
   return xml;
+}
+
+/** Last line of defence, run on everything posted: one action per request, and an order action can only be CREATE. */
+export function assertSafe(xml: string) {
+  if ((xml.match(/<action>/gi) ?? []).length !== 1) throw new Error("Refusing to send: a request must have exactly one action");
+  const actions = [...xml.matchAll(/<orderaction>([\s\S]*?)<\/orderaction>/gi)].map((m) => m[1]!.trim());
+  if (actions.length > 1 || actions.some((a) => a !== "CREATE") || /SUBMIT/i.test(xml.replace(/<(account|securitycode)>[\s\S]*?<\/\1>/gi, ""))) {
+    throw new Error("Refusing to send: only CREATE (basket) is allowed. This service never submits orders.");
+  }
 }
 
 const opt = (v: unknown) => (v === undefined || v === null || String(v).trim() === "" ? undefined : String(v).trim());
@@ -203,7 +224,9 @@ export function parseOrderStatus(xml: string): OrderStatus {
     }
   };
   walk(doc);
-  const dispatched = Boolean(trackingNumber || dispatchDate || (status && /dispatch|despatch|shipped|complete|invoiced/i.test(status)));
+  // "Awaiting despatch", "Not yet dispatched" and "Incomplete" are not dispatched
+  const saysSent = Boolean(status && /\b(dispatched|despatched|shipped|completed?|invoiced)\b/i.test(status) && !/\b(not|awaiting|await|pending|incomplete|part)\b/i.test(status));
+  const dispatched = Boolean(trackingNumber || dispatchDate || saysSent);
   return {
     ok: result === "OK",
     result,
@@ -233,6 +256,7 @@ export class TargetClient {
   }
 
   async post(xml: string): Promise<string> {
+    assertSafe(xml);
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), 60_000);
     try {
@@ -281,11 +305,11 @@ export class TargetClient {
   async createBasket(customerRef: string, lines: { stockcode: string; quantity: number }[], deliveryMethod?: string) {
     const xml = this.orderXml(customerRef, lines, deliveryMethod);
     const raw = await this.post(xml);
-    return { request: xml, ...parseOrderResponse(raw) };
+    return { request: maskXml(xml), ...parseOrderResponse(raw) };
   }
 
   async orderStatus(orderNumber: string) {
     const xml = buildRequest(this.account, this.securitycode, "ORDERSTATUS", [[ORDERSTATUS_TAGS.orderNumber, orderNumber]]);
-    return { request: xml, ...parseOrderStatus(await this.post(xml)) };
+    return { request: maskXml(xml), ...parseOrderStatus(await this.post(xml)) };
   }
 }

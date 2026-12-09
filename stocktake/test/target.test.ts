@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildOrderRequest, parseOrderResponse, parseOrderStatus, parseResponse, sanitise } from "../src/target.js";
-import { markNotes, orderNumberFor, productForStockcode, wantsBasket } from "../src/basket.js";
+import { assertSafe, buildOrderRequest, buildRequest, maskXml, parseOrderResponse, parseOrderStatus, parseResponse, sanitise, TargetClient } from "../src/target.js";
+import { markNotes, orderNumberFor, pollBaskets, previewImport, productForStockcode, sendBasket, wantsBasket } from "../src/basket.js";
 import { suggestRetail } from "../src/pricing.js";
 import { loadConfig, parseSuppliers, parseTiers } from "../src/config.js";
 import { openDb } from "../src/db.js";
@@ -102,5 +102,99 @@ describe("labels", () => {
     expect(html).toContain("<svg");
     expect(html).toContain("TM123");
     expect(html).toContain("£4.99");
+  });
+});
+
+describe("ordering safety found in review", () => {
+  it("nothing typed in can add tags, a second action or SUBMIT", () => {
+    const evil = "<x/></ordernumber><action>ORDER</action><orderaction>SUBMIT</orderaction>";
+    const xml = buildRequest("A", "S", "ORDERSTATUS", [["ordernumber", evil]]);
+    expect(xml).not.toContain("<orderaction>");
+    expect((xml.match(/<action>/g) ?? []).length).toBe(1);
+    expect(() => assertSafe("<tcrequest><action>ORDER</action><orderaction>SUBMIT</orderaction></tcrequest>")).toThrow(/never submits/);
+    expect(() => assertSafe("<tcrequest><action>ORDER</action><action>ORDER</action></tcrequest>")).toThrow();
+    expect(() => buildOrderRequest("A", "S", { orderaction: "CREATE", customerRef: "x", lines: [{ stockcode: "A", quantity: NaN }] })).toThrow(/quantity/);
+  });
+  it("hides the Target codes in anything kept or shown", () => {
+    const xml = buildOrderRequest("ACC1", "SECRET9", { orderaction: "CREATE", customerRef: "x", lines: [{ stockcode: "A", quantity: 1 }] });
+    const m = maskXml(xml);
+    expect(m).not.toContain("ACC1");
+    expect(m).not.toContain("SECRET9");
+    expect(m).toContain("<orderaction>CREATE</orderaction>");
+  });
+  it("lines the app writes in the notes never ask for another basket", () => {
+    const failed = markNotes("BASKET", "BASKET", "BASKET FAILED", "Target basket NOT created 01/01/2027. To retry, fix the problem and delete the word FAILED from the line above.\n- Laundry Basket: no Target code found. NOT added to the basket.");
+    expect(wantsBasket(failed)).toBe(false);
+    const sent = markNotes("BASKET", "BASKET", "BASKET SENT", "Target basket created 01/01/2027 - ref B1. NOT submitted: log in to Target.");
+    expect(wantsBasket(sent)).toBe(false);
+    expect(wantsBasket(failed.replace("BASKET FAILED", "BASKET"))).toBe(true); // the owner deletes FAILED to retry
+  });
+  it("only reads real order numbers and real dispatches", () => {
+    expect(orderNumberFor("Target order placed Monday", "B1")).toBe("B1");
+    const st = (status: string) => parseOrderStatus(`<response><result>OK</result><status>${status}</status></response>`).dispatched;
+    expect(st("Awaiting despatch")).toBe(false);
+    expect(st("Not yet dispatched")).toBe(false);
+    expect(st("Incomplete")).toBe(false);
+    expect(st("Dispatched")).toBe(true);
+  });
+
+  const setup = (reply = "<response><result>OK</result><basketref>B77</basketref></response>") => {
+    const db = openDb(":memory:");
+    upsertProduct(db, fakeProduct(1, { name: "ABC-1", product_skus: [{ vendor_id: 5, sku: "TC-ABC1" }] as any }));
+    upsertProduct(db, fakeProduct(2, { name: "ZZZ-9" }));
+    const posts: string[] = [];
+    const target = new TargetClient("ACC1", "SECRET9", "http://t", (async (_u: any, init: any) => {
+      posts.push(init.body);
+      const body = /<action>STOCKCHECK</.test(init.body) ? "<response><result>OK</result><product><stockcode>TC-ABC1</stockcode><stock>5</stock><price>5</price></product></response>"
+        : /<action>STOCKSEARCH</.test(init.body) ? "<response><result>OK</result></response>" : reply;
+      return new Response(body);
+    }) as any);
+    const po = { id: 10, number: "PO10", status: "open", vendor_id: 5, general_notes: "BASKET", delivery_tracking: null, line_items: [{ product_id: 1, quantity: 2 }, { product_id: 2, quantity: NaN }] };
+    const syncro = {
+      configured: true, po,
+      async getPurchaseOrder() { return structuredClone(po); },
+      async listPurchaseOrders() { return [structuredClone(po)]; },
+      async updatePurchaseOrder(_id: number, f: any) { Object.assign(po, f); return po; },
+      async getProduct(id: number) { return fakeProduct(id, id === 1 ? { name: "ABC-1", product_skus: [{ vendor_id: 5, sku: "TC-ABC1" }] as any } : { name: "ZZZ-9" }); },
+      async request() { return {}; },
+    };
+    const cfg = loadConfig();
+    cfg.syncro.targetVendorId = 5;
+    cfg.basket.enabled = true;
+    const d = { db, cfg, syncro: syncro as any, target };
+    const orders = () => posts.filter((x) => /<action>ORDER</.test(x));
+    return { d, db, po, posts, orders };
+  };
+
+  it("one basket per PO, however many taps or checks", async () => {
+    const { d, db, po, orders } = setup();
+    const [a, b] = await Promise.allSettled([sendBasket(d, 10), sendBasket(d, 10)]);
+    expect([a.status, b.status].sort()).toEqual(["fulfilled", "rejected"]);
+    await expect(sendBasket(d, 10)).rejects.toThrow(/already made/);
+    await pollBaskets(d);
+    await pollBaskets(d);
+    expect(orders().length).toBe(1);
+    expect(orders()[0]).toContain("<stockcode>TC-ABC1</stockcode><quantity>2</quantity>");
+    expect(orders()[0]).not.toContain("NaN");
+    expect(po.general_notes).toContain("BASKET SENT");
+    expect(po.general_notes).toMatch(/quantity on the PO is/);
+    const row = db.prepare("SELECT request_xml FROM baskets WHERE po_id = 10").get() as any;
+    expect(row.request_xml).not.toContain("SECRET9");
+    expect(row.request_xml).not.toContain("ACC1");
+  });
+  it("a failed basket is not retried until the owner asks again", async () => {
+    const { d, po, orders } = setup("<response><result>INVALID STOCKCODE</result></response>");
+    await pollBaskets(d);
+    await pollBaskets(d);
+    await pollBaskets(d);
+    expect(orders().length).toBe(1);
+    expect(po.general_notes).toContain("BASKET FAILED");
+    po.general_notes = po.general_notes.replace("BASKET FAILED", "BASKET");
+    await pollBaskets(d);
+    expect(orders().length).toBe(2);
+  });
+  it("the order lookup never hands the Target codes to the browser", async () => {
+    const { d } = setup("<response><result>OK</result><status>Processing</status></response>");
+    expect(JSON.stringify(await previewImport(d, "123456"))).not.toMatch(/SECRET9|ACC1/);
   });
 });

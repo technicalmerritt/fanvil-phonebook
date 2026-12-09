@@ -5,7 +5,7 @@ Two jobs, one small app on the TrueNAS box:
 1. **Stock take scanner.** Scan everything in the shop with the phone camera or the USB scanner on the counter PC. It counts each item into Syncro, adds anything missing (using Target data, a barcode database, or a photo of the box), and finishes with a review of what wasn't scanned.
 2. **Syncro PO → Target basket.** Make a Target PO in Syncro, type `BASKET` in General Notes, and a basket appears on Target's website a few minutes later. You check it and place it there yourself. When Target dispatches, the tracking goes on the PO.
 
-Nothing is written to Syncro unless you tap a button, and every change is logged so it can be undone. The app never submits a Target order.
+Nothing is written to Syncro unless you tap a button (or, for baskets, type `BASKET` on the PO yourself), and every change is logged so it can be undone. The app never submits a Target order.
 
 ---
 
@@ -63,11 +63,13 @@ Menu (☰) → **Make price tickets**. Branded shelf and window tickets in A4, A
 
 ### Target baskets
 1. In Syncro, make a PO for **Target Components**, status **Open**, add the products, and type `BASKET` in **General Notes**.
-2. Within 5 minutes the notes change to `BASKET SENT` with Target's reference and any warnings (out of stock, price changed, items it couldn't match). You also get an email.
+2. Within 5 minutes the notes change to `BASKET SENT` with Target's reference and any warnings (out of stock, price changed, items it couldn't match). You also get an email. Only items it is sure about go in: an item Target doesn't recognise, or one it could only find by searching, is left out and listed in the notes. To check a guess and include it, use ☰ → Target baskets → **Preview** and send from there.
 3. Log in to Target, check the basket and place the order. Set the PO to **Ordered**.
 4. A few times a day the app asks Target for the order status. When it's dispatched, **Delivery Tracking** is filled in and the date goes in the notes.
    - If the website gives your order a different number to the basket reference, add a line `Target order: 1234567` to the PO notes.
-5. If something goes wrong, the notes say `BASKET FAILED` and why. Fix it and type `BASKET` again.
+5. If something goes wrong, the notes say `BASKET FAILED` and why. Fix it, then delete the word `FAILED` (leaving `BASKET`) to try again. It never retries by itself, and it makes one basket per PO: once a basket exists, typing `BASKET` again does nothing.
+
+The Target baskets screen shows when the app last checked for `BASKET` and anything that went wrong.
 
 **Ordered straight on Target's website?** Settings ☰ → *Ordered on Target's website?* → type the order number → **Create the Syncro PO**.
 
@@ -80,27 +82,32 @@ Menu (☰) → **Make price tickets**. Branded shelf and window tickets in A4, A
 - **Target account code** and **XML security code** (you have these).
 - **Barcode database:** start with `upcitemdb`. It's free (about 100 lookups a day) and needs no key. For more lookups, buy a barcodelookup.com or go-upc.com key and change `BARCODE_PROVIDER`.
 - **AI key** for box photos: an Anthropic API key (console.anthropic.com). Each photo costs about a penny.
-- **Email** (optional): your Office 365 address and password, or an app password.
+- **Email** (optional): your Office 365 address and password, or an app password. Office 365 only allows this when "Authenticated SMTP" is switched on for the mailbox (Microsoft 365 admin → Users → the user → Mail → Manage email apps).
 
 ### 2. Make a folder for its data
-TrueNAS → **Datasets** → pick your pool → **Add Dataset** → name it `stocktake`. Then **Edit Permissions** and set the owner to user ID **1000**. The app keeps its database, log of changes and https certificate there.
+TrueNAS → **Datasets** → pick `TMstorage/Apps` → **Add Dataset** → name it `Stocktake`. Its path is `/mnt/TMstorage/Apps/Stocktake`. Then **Edit Permissions** and set the owner to user ID **1000**. The app keeps its database, log of changes and https certificate there. Each night it also saves a dated copy of the database in a `backups` folder there (the last 14 are kept).
 
 ### 3. Copy this folder onto the TrueNAS box
-For example to `/mnt/TMstorage/Apps/stocktake-src`. From Windows, use the SMB share. Or use the TrueNAS shell: `git clone` this repo, then `cd` into `stocktake`.
+Put the whole repo at `/mnt/TMstorage/Apps/stocktake-src` (TrueNAS shell: `git clone <repo address> /mnt/TMstorage/Apps/stocktake-src`, or copy it over the SMB share from Windows). The app is the `stocktake` folder inside it.
 
 ### 4. Build it
 TrueNAS → **System → Shell**:
 ```bash
-cd /mnt/TMstorage/Apps/stocktake-src
-docker build -t tm-stocktake:latest .
+cd /mnt/TMstorage/Apps/stocktake-src/stocktake
+sudo docker build -t tm-stocktake:latest .
 ```
 This takes a few minutes the first time.
+
+**Updating later** is the same thing with a `git pull` first, then Apps → tm-stocktake → **Edit → Save** so it restarts on the new build:
+```bash
+cd /mnt/TMstorage/Apps/stocktake-src && sudo git pull && cd stocktake && sudo docker build -t tm-stocktake:latest .
+```
 
 ### 5. Install it as an app
 TrueNAS → **Apps → Discover Apps → Custom App → Install via YAML**. Paste `docker-compose.yml` and fill in:
 - your Syncro token and Target codes
 - `TLS_HOSTS`: the TrueNAS IP address (e.g. `192.168.1.10`)
-- the dataset path from step 2 (`/mnt/<pool>/apps/stocktake:/data`)
+- the dataset path from step 2 (`/mnt/TMstorage/Apps/Stocktake:/data`, already in the file). It must match exactly, capitals included
 - leave `BASKET_ENABLED` and `TRACKING_ENABLED` as `"false"` for now.
 
 Press **Install**. It loads your 3,500 Syncro products in about a minute. To watch it, open the app's **Logs**.
@@ -140,7 +147,7 @@ If it says ORDERSTATUS lists the item lines, the import form will work. Set `TRA
 ---
 
 ## Settings (environment variables)
-All settings are listed in `.env.example`. The important ones:
+Every setting is listed in `.env.example`. The important ones:
 
 | Setting | What it does |
 | --- | --- |
@@ -169,7 +176,7 @@ Check-in by scanning against an ordered PO, drop-ship baskets to a customer's ad
 ## Developing
 ```bash
 npm ci
-npm test          # 42 tests: barcode matching, count rules, undo, pricing, Target XML, BASKET notes, labels
+npm test          # barcode matching, count rules, undo, pricing, tickets, Target XML, basket safety, labels
 npm run typecheck
 DATA_DIR=./data SYNCRO_API_TOKEN=... npm run dev
 ```

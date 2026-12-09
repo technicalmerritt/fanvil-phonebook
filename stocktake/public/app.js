@@ -216,6 +216,7 @@ function renderFound(p, barcode) {
   if (barcode) $("#lnkIgnore").onclick = () => ignore(barcode);
 }
 
+const saveKeys = {};
 async function save(p, qty, serials) {
   if (busy) return;
   if (p.serialized && !serials.length) return toast("Scan or type a serial number for each one");
@@ -226,7 +227,11 @@ async function save(p, qty, serials) {
     // Never change a location the product already has without asking.
     const replaceLocation = Boolean(a && had && had.toLowerCase() !== a.toLowerCase())
       && confirm(`Syncro has this in "${had}".\nChange its location to "${a}"?\n\n(The count saves either way.)`);
-    const r = await api("/api/save", { productId: p.id, qty, multiplier: mult, serials, location: a, replaceLocation });
+    // The same save tried again (after "can't reach Syncro", say) carries the same key, so it is never counted twice.
+    const what = `${p.id}|${qty}|${mult}|${(serials || []).join(",")}`;
+    saveKeys[what] ||= Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const r = await api("/api/save", { productId: p.id, qty, multiplier: mult, serials, location: a, replaceLocation, key: saveKeys[what] });
+    delete saveKeys[what];
     const name = title(r.product);
     toast(`${name}: ${r.oldQty} → ${r.newQty}`, r.changeIds);
     if (r.warnings?.length) alert(r.warnings.join("\n"));
@@ -591,11 +596,17 @@ $("#btnZero").onclick = async () => {
   if (!confirm(`Set ${ids.length} product(s) to 0 in Syncro?\nEach change can be undone from this screen.`)) return;
   $("#btnZero").disabled = true;
   try {
-    const r = await api("/api/zero", { ids });
-    toast(`${r.ok.length} set to 0${r.failed.length ? `, ${r.failed.length} failed` : ""}`);
+    // in batches of 20, so a long list shows progress and a dropped connection only loses the batch in hand
+    const r = { ok: [], failed: [], skipped: [] };
+    for (let i = 0; i < ids.length; i += 20) {
+      $("#btnZero").textContent = `Setting to 0… ${i} of ${ids.length}`;
+      const part = await api("/api/zero", { ids: ids.slice(i, i + 20) });
+      r.ok.push(...part.ok); r.failed.push(...part.failed); r.skipped.push(...(part.skipped || []));
+    }
+    toast(`${r.ok.length} set to 0${r.skipped.length ? `, ${r.skipped.length} left alone (counted since)` : ""}${r.failed.length ? `, ${r.failed.length} failed` : ""}`);
     if (r.failed.length) alert(r.failed.map((f) => `#${f.id}: ${f.error}`).join("\n"));
   } catch (e) { toast(e.message); }
-  $("#btnZero").disabled = false;
+  $("#btnZero").disabled = false; $("#btnZero").textContent = "Set ticked items to 0";
   await refresh(); loadReview();
 };
 $("#btnRefreshReview").onclick = async () => {

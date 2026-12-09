@@ -16,12 +16,12 @@ import { generate } from "selfsigned";
 import { loadConfig } from "./config.js";
 import { openDb, kvGet } from "./db.js";
 import { SyncroClient } from "./syncro.js";
-import { TargetClient } from "./target.js";
+import { TargetClient, maskXml } from "./target.js";
 import { barcodeProvider, readBoxPhoto } from "./lookup.js";
 import { duplicateCandidates, findTargetLocal, findTargetRemote, getProduct, loadFeedFile, refreshProduct, searchProducts, snapshotTarget, syncProducts } from "./catalog.js";
 import * as st from "./stocktake.js";
 import { labelPage, LABEL_FORMATS, type LabelFormat } from "./labels.js";
-import { planBasket, pollBaskets, pollTracking, previewImport, importOrder, sendBasket } from "./basket.js";
+import { basketsOff, planBasket, pollBaskets, pollTracking, previewImport, importOrder, scrubStoredXml, sendBasket } from "./basket.js";
 import { suggestRetail } from "./pricing.js";
 import * as tk from "./tickets.js";
 import { log } from "./log.js";
@@ -32,6 +32,7 @@ const db = openDb(cfg.dbFile);
 const syncro = new SyncroClient(cfg.syncro.subdomain, cfg.syncro.token);
 const target = new TargetClient(cfg.target.account, cfg.target.securityCode, cfg.target.url);
 const deps: st.Deps = { db, cfg, syncro, target, barcode: barcodeProvider(cfg.barcode) };
+scrubStoredXml(db);
 
 const app = new Hono();
 
@@ -42,6 +43,22 @@ app.use("*", async (c, next) => {
   if (getCookie(c, "tmst") === authToken) return next();
   if (c.req.path.startsWith("/api/")) return c.json({ error: "Log in first" }, 401);
   return c.redirect("/login");
+});
+// A page on another website must not be able to make this app change anything (the app trusts the shop's own network).
+app.use("/api/*", async (c, next) => {
+  if (c.req.method === "GET" || c.req.method === "HEAD") return next();
+  const origin = c.req.header("origin");
+  const host = c.req.header("host");
+  let foreign = c.req.header("sec-fetch-site") === "cross-site";
+  if (origin && host) {
+    try {
+      foreign ||= new URL(origin).host !== host;
+    } catch {
+      foreign = true;
+    }
+  }
+  if (foreign) return c.json({ error: "Open the stock take app itself to do that." }, 403);
+  return next();
 });
 app.get("/login", (c) =>
   c.html(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stock take</title>
@@ -68,12 +85,21 @@ app.get("/vendor/html5-qrcode.min.js", file(path.join(ROOT, "node_modules/html5-
 
 // ---------------- helpers ----------------
 type Handler = (c: Context) => Promise<unknown> | unknown;
+/** Turns the errors an owner is likely to meet into plain English. The log keeps the original. */
+function plainError(e: Error): string {
+  const m = e.message;
+  if (/HTTP 401|HTTP 403/.test(m) && /syncro/i.test(m)) return "Syncro refused the key. Check SYNCRO_API_TOKEN is right and has permission for products and purchase orders. Nothing was saved.";
+  if (/HTTP 429/.test(m)) return "Syncro is busy. Wait a minute and try again.";
+  if (/HTTP 5\d\d/.test(m) && /syncro/i.test(m)) return "Syncro is having trouble at the moment. Wait a minute and try again.";
+  if (/UNIQUE constraint/.test(m)) return "That was already saved a moment ago. Refresh the page to see it.";
+  return m;
+}
 const api = (fn: Handler) => async (c: Context) => {
   try {
     return c.json((await fn(c)) ?? { ok: true });
   } catch (e) {
     log.warn("api.error", { path: c.req.path, error: (e as Error).message });
-    return c.json({ error: (e as Error).message }, 400);
+    return c.json({ error: plainError(e as Error) }, 400);
   }
 };
 const body = async (c: Context) => ((await c.req.json().catch(() => ({}))) as Record<string, any>);
@@ -120,6 +146,12 @@ app.get(
 
 app.post("/api/session/start", api(async (c) => st.startSession(db, (await body(c)).name)));
 app.post("/api/session/finish", api(() => (st.finishSession(db, sessionId()), { ok: true })));
+app.get("/api/sessions", api(() => st.listSessions(db)));
+app.get("/session/:id/stock-take.csv", (c) => {
+  const id = Number(c.req.param("id"));
+  if (!db.prepare("SELECT id FROM sessions WHERE id = ?").get(id)) return c.text("No such stock take", 404);
+  return c.body(st.sessionCsv(db, id), 200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="stock-take-${id}.csv"` });
+});
 
 // ---------------- scanning ----------------
 app.post("/api/scan", api(async (c) => st.resolveScan(deps, String((await body(c)).code ?? ""), st.openSession(db)?.id)));
@@ -151,6 +183,7 @@ app.post(
       location: typeof b.location === "string" ? b.location : undefined,
       replaceLocation: b.replaceLocation === true,
       serials: Array.isArray(b.serials) ? b.serials.map(String) : undefined,
+      key: typeof b.key === "string" ? b.key.slice(0, 64) : undefined,
     });
   }),
 );
@@ -188,7 +221,8 @@ app.post("/api/duplicates-check", api(async (c) => {
 }));
 app.post("/api/link", api(async (c) => {
   const b = await body(c);
-  return st.setBarcode(deps, st.openSession(db)?.id ?? null, Number(b.productId), String(b.barcode ?? ""));
+  if (!String(b.barcode ?? "").trim()) throw new Error("No barcode to add");
+  return st.setBarcode(deps, st.openSession(db)?.id ?? null, Number(b.productId), String(b.barcode));
 }));
 app.post("/api/alias", api(async (c) => {
   const b = await body(c);
@@ -349,7 +383,7 @@ app.post("/api/prices/apply", api(async (c) => {
   const rows = ((await body(c)).rows ?? []) as { id: unknown; cost: unknown; retail: unknown }[];
   return st.applyPrices(deps, st.openSession(db)?.id ?? null, rows.map((r) => ({ id: Number(r.id), cost: n(r.cost), retail: n(r.retail) })));
 }));
-app.post("/api/zero", api(async (c) => st.zeroProducts(deps, sessionId(), ((await body(c)).ids ?? []).map(Number))));
+app.post("/api/zero", api(async (c) => st.zeroProducts(deps, sessionId(), ((await body(c)).ids ?? []).map(Number).filter(Number.isFinite).slice(0, 60))));
 
 // ---------------- sync ----------------
 let syncing: Promise<number> | null = null;
@@ -360,17 +394,22 @@ app.post("/api/sync/target", api(async () => ({ products: await snapshotTarget(d
 // ---------------- part 2 ----------------
 app.get("/api/baskets", api(() => db.prepare("SELECT po_id, po_number, state, target_ref, sent_at, warnings, last_status, last_checked_at, dispatched_at FROM baskets ORDER BY sent_at DESC LIMIT 50").all()));
 app.get("/api/baskets/:id/raw", api((c) => db.prepare("SELECT request_xml, response_xml FROM baskets WHERE po_id = ?").get(Number(c.req.param("id")))));
-app.post("/api/baskets/poll", api(async () => ({ baskets: await pollBaskets(deps), tracking: await pollTracking(deps) })));
+app.get("/api/baskets/status", api(() => ({ off: basketsOff(deps), keyword: cfg.basket.keyword, minutes: cfg.basket.pollMinutes, last: JSON.parse(kvGet(db, "basket_poll") ?? "null") })));
+app.post("/api/baskets/poll", api(async () => {
+  const off = basketsOff(deps);
+  if (off) throw new Error(off);
+  return { baskets: await pollBaskets(deps), tracking: await pollTracking(deps) };
+}));
 app.post("/api/baskets/preview", api(async (c) => {
   const po = await syncro.getPurchaseOrder(Number((await body(c)).poId));
-  const plan = await planBasket(deps, po);
-  return { po: { id: po.id, number: po.number, status: po.status, vendor_id: po.vendor_id }, ...plan, xml: plan.toSend.length ? target.orderXml(String(po.number ?? po.id), plan.toSend).replace(/<securitycode>.*<\/securitycode>/, "<securitycode>***</securitycode>") : null };
+  const plan = await planBasket(deps, po, { includeUncertain: true });
+  return { po: { id: po.id, number: po.number, status: po.status, vendor_id: po.vendor_id }, ...plan, xml: plan.toSend.length ? maskXml(target.orderXml(String(po.number ?? po.id), plan.toSend)) : null };
 }));
 app.post("/api/baskets/send", api(async (c) => {
   const id = Number((await body(c)).poId);
   const po = await syncro.getPurchaseOrder(id);
-  if (po.status !== "open" || Number(po.vendor_id) !== cfg.syncro.targetVendorId) throw new Error("Only open Target POs can be sent");
-  return sendBasket(deps, id);
+  if (String(po.status).toLowerCase() !== "open" || Number(po.vendor_id) !== cfg.syncro.targetVendorId) throw new Error("Only open Target POs can be sent");
+  return sendBasket(deps, id, { includeUncertain: true }); // the owner has seen the preview
 }));
 app.get("/api/target/order/:n", api(async (c) => previewImport(deps, c.req.param("n") ?? "")));
 app.post("/api/target/import", api(async (c) => importOrder(deps, String((await body(c)).orderNumber ?? ""))));
@@ -397,6 +436,18 @@ if (cfg.target.feedFile) {
   cron.schedule(`35 */6 * * *`, safe("feed_file", async () => loadFeedFile(db, cfg.target.feedFile)), opts);
   setTimeout(safe("feed_file_first", async () => loadFeedFile(db, cfg.target.feedFile)), 5000);
 }
+// A dated copy of the database every night (counts, extra barcodes, tickets and the undo log only live here). Keeps 14.
+function backup() {
+  const dir = path.join(cfg.dataDir, "backups");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `stocktake-${new Date().toISOString().slice(0, 10)}.db`);
+  fs.rmSync(file, { force: true });
+  db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+  const old = fs.readdirSync(dir).filter((f) => /^stocktake-\d{4}-\d\d-\d\d\.db$/.test(f)).sort().slice(0, -14);
+  for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+  return file;
+}
+if (cfg.dbFile !== ":memory:") cron.schedule("40 2 * * *", safe("backup", async () => backup()), opts);
 cron.schedule(`*/${Math.max(1, cfg.basket.pollMinutes)} * * * *`, safe("baskets", () => pollBaskets(deps)), opts);
 cron.schedule(`11 ${cfg.basket.trackingHours} * * *`, safe("tracking", () => pollTracking(deps)), opts);
 

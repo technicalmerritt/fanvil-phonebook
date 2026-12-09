@@ -2,6 +2,7 @@
  * Local catalogue: a cached copy of Syncro products plus Target product data, with the
  * barcode / part-code matching rules used by the scanner and the basket service.
  */
+import { log } from "./log.js";
 import fs from "node:fs";
 import { type DB, now, tx, kvSet } from "./db.js";
 import type { SyncroClient, SyncroProduct } from "./syncro.js";
@@ -92,7 +93,11 @@ export async function syncProducts(db: DB, syncro: SyncroClient): Promise<number
   for await (const page of syncro.allProducts()) {
     tx(db, () => page.forEach((p) => (upsertProduct(db, p), seen.add(p.id))));
   }
-  if (seen.size > 0) db.prepare("DELETE FROM products WHERE synced_at < ?").run(started);
+  // Products gone from Syncro drop out, but only when the refresh looks whole: if it came back with far fewer
+  // products than before (a cut-off download), nothing is removed and the next refresh sorts it out.
+  const before = (db.prepare("SELECT count(*) AS n FROM products").get() as { n: number }).n;
+  if (seen.size > 0 && seen.size >= before * 0.9 - 5) db.prepare("DELETE FROM products WHERE synced_at < ?").run(started);
+  else if (seen.size > 0) log.warn("products.sync_short", { seen: seen.size, before });
   kvSet(db, "products_synced_at", now());
   return seen.size;
 }

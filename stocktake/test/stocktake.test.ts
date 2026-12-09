@@ -296,3 +296,82 @@ describe("other suppliers", () => {
     expect(st.otherSupplierNames(db)).toEqual(["Mobile Parts UK"]);
   });
 });
+
+describe("safety found in review", () => {
+  const start = () => st.startSession(db, "review").id;
+  it("two devices saving the same product at once lose nothing", async () => {
+    const sid = start();
+    await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 1 });
+    await Promise.all([st.saveCount(deps, { sessionId: sid, productId: 2, qty: 3 }), st.saveCount(deps, { sessionId: sid, productId: 2, qty: 2 })]);
+    expect(syncro.data.get(2)!.quantity).toBe(6);
+    await Promise.all([st.saveCount(deps, { sessionId: sid, productId: 5, qty: 3 }), st.saveCount(deps, { sessionId: sid, productId: 5, qty: 2 })]);
+    expect(syncro.data.get(5)!.quantity).toBe(5); // first sets 3, second adds 2
+  });
+  it("a save tried again after a lost reply is not counted twice", async () => {
+    const sid = start();
+    await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 1 }); // Syncro 1
+    const real = syncro.setQuantity;
+    syncro.setQuantity = async (id: number, q: number) => {
+      await real(id, q);
+      syncro.setQuantity = real;
+      throw new Error("reply lost");
+    };
+    await expect(st.saveCount(deps, { sessionId: sid, productId: 2, qty: 2, key: "k1" })).rejects.toThrow("reply lost");
+    expect(syncro.data.get(2)!.quantity).toBe(3); // the write did land
+    const r = await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 2, key: "k1" });
+    expect(r.newQty).toBe(3);
+    expect(syncro.data.get(2)!.quantity).toBe(3);
+    expect(st.sessionCount(db, sid, 2)!.counted).toBe(3);
+  });
+  it("refuses a barcode typed into the count box, before anything is created", async () => {
+    const sid = start();
+    await expect(st.saveCount(deps, { sessionId: sid, productId: 2, qty: 5012345678900 })).rejects.toThrow(/too many/);
+    const made = syncro.calls.filter((c) => c.op === "create").length;
+    await expect(st.createProduct(deps, { sessionId: sid, name: "X", barcode: "777", qty: 5012345678900, supplier: "other" } as any)).rejects.toThrow(/too many/);
+    expect(syncro.calls.filter((c) => c.op === "create").length).toBe(made);
+  });
+  it("never lowers a retail price already in Syncro", async () => {
+    const before = syncro.data.get(2)!.price_retail; // 9.99
+    const t = st.parsePriceTable(db, cfg, "2 | 4.00 | 7.99");
+    expect(t.rows[0]!.retail).toBe(before);
+    expect(t.problems.join(" ")).toMatch(/stays at/);
+    const r = await st.applyPrices(deps, null, [{ id: 2, cost: 4, retail: 7.99 }, { id: 5, cost: null, retail: 0 }]);
+    expect(syncro.data.get(2)!.price_retail).toBe(before);
+    expect(syncro.data.get(2)!.price_cost).toBe(4);
+    expect(r.kept.map((k: any) => k.id)).toEqual([2]);
+    expect(syncro.data.get(5)!.price_retail).toBe(9.99); // 0 is not a price
+    await st.applyPrices(deps, null, [{ id: 2, cost: null, retail: 12.99 }]);
+    expect(syncro.data.get(2)!.price_retail).toBe(12.99);
+  });
+  it("a product called 'Low Cost ...' in a pasted table is not taken for a header", () => {
+    syncro.data.get(2)!.description = "x";
+    const t = st.parsePriceTable(db, cfg, "2\tLow Cost HDMI Cable\t3.00\t12.99");
+    expect(t.rows.map((r) => r.id)).toEqual([2]);
+  });
+  it("zero leaves alone a product counted since the list was shown", async () => {
+    const sid = start();
+    await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 5 });
+    const r = await st.zeroProducts(deps, sid, [2, 5]);
+    expect(r.skipped).toEqual([2]);
+    expect(syncro.data.get(2)!.quantity).toBe(5);
+    expect(syncro.data.get(5)!.quantity).toBe(0);
+  });
+  it("undo refuses when stock has moved since, or a newer count exists", async () => {
+    const sid = start();
+    const a = await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 5 });
+    const b = await st.saveCount(deps, { sessionId: sid, productId: 2, qty: 2 });
+    const qa = a.changeIds[a.changeIds.length - 1]!, qb = b.changeIds[b.changeIds.length - 1]!;
+    await expect(st.undoChange(deps, qa)).rejects.toThrow(/newest count first/);
+    syncro.data.get(2)!.quantity = 6; // one sold
+    await expect(st.undoChange(deps, qb)).rejects.toThrow(/stock has moved/);
+    expect(syncro.data.get(2)!.quantity).toBe(6);
+    syncro.data.get(2)!.quantity = 7;
+    await st.undoChange(deps, qb);
+    expect(syncro.data.get(2)!.quantity).toBe(5);
+  });
+  it("a cut-short refresh from Syncro doesn't empty the product list", async () => {
+    const few = { ...syncro, async *allProducts() { yield [fakeProduct(1)]; } };
+    await syncProducts(db, few as any);
+    expect((db.prepare("SELECT count(*) AS n FROM products").get() as any).n).toBe(6);
+  });
+});

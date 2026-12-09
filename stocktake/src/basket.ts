@@ -12,10 +12,10 @@
  * Fallback: import a Target order (placed on the website) into a new Syncro PO.
  */
 import type { Config } from "./config.js";
-import { type DB, logChange, now } from "./db.js";
+import { type DB, kvGet, kvSet, logChange, now } from "./db.js";
 import { codeKey, getProduct, refreshProduct, targetStockcodeFor, type ProductRow } from "./catalog.js";
 import type { SyncroClient, SyncroPO, SyncroPOLine } from "./syncro.js";
-import type { TargetClient } from "./target.js";
+import { maskXml, type TargetClient } from "./target.js";
 import { sendMail } from "./mail.js";
 import { log } from "./log.js";
 
@@ -29,14 +29,25 @@ export interface BasketDeps {
 const ukTime = (d = new Date()) =>
   d.toLocaleString("en-GB", { timeZone: "Europe/London", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
-/** BASKET on its own (not already BASKET SENT / BASKET FAILED). */
+/** Lines this app writes into PO notes. They mention baskets too, so they must never count as the owner asking for one. */
+const APP_LINE = /^\s*(Target basket |- |Dispatched by Target|Imported from Target|Target order:)/i;
+const kwRe = (keyword: string) => new RegExp(`\\b${keyword.replace(/[^\w]/g, "")}\\b(?!\\s+(SENT|FAILED))`, "i");
+
+/** BASKET typed by the owner (not already BASKET SENT / BASKET FAILED, and not in a line the app wrote). */
 export function wantsBasket(notes: string | null | undefined, keyword = "BASKET"): boolean {
-  return new RegExp(`\\b${keyword}\\b(?!\\s+(SENT|FAILED))`, "i").test(notes ?? "");
+  const re = kwRe(keyword);
+  return (notes ?? "").split(/\r?\n/).some((line) => !APP_LINE.test(line) && re.test(line));
 }
 
 export function markNotes(notes: string, keyword: string, replacement: string, append: string): string {
-  const re = new RegExp(`\\b${keyword}\\b(?!\\s+(SENT|FAILED))`, "i");
-  const base = re.test(notes) ? notes.replace(re, replacement) : `${notes}\n${replacement}`;
+  const re = kwRe(keyword);
+  let done = false;
+  const lines = notes.split(/\r?\n/).map((line) => {
+    if (done || APP_LINE.test(line) || !re.test(line)) return line;
+    done = true;
+    return line.replace(re, replacement);
+  });
+  const base = done ? lines.join("\n") : `${notes}\n${replacement}`;
   return `${base.trimEnd()}\n${append}`.trim();
 }
 
@@ -54,21 +65,27 @@ export interface PlannedLine {
 
 async function poLines(d: BasketDeps, po: SyncroPO): Promise<SyncroPOLine[]> {
   if (po.line_items?.length) return po.line_items;
-  try {
-    const r = await d.syncro.request<any>("GET", `/purchase_orders/${po.id}/line_items`);
-    return (r.line_items ?? r.purchase_order_line_items ?? []).map((l: any) => ({ ...l, product_id: Number(l.product_id), quantity: Number(l.quantity) }));
-  } catch {
-    return [];
-  }
+  const r = await d.syncro.request<any>("GET", `/purchase_orders/${po.id}/line_items`);
+  return (r.line_items ?? r.purchase_order_line_items ?? []).map((l: any) => ({ ...l, product_id: Number(l.product_id), quantity: Number(l.quantity) }));
 }
 
 /** Works out what would go in the basket. Read-only: safe to call for a preview. */
-export async function planBasket(d: BasketDeps, po: SyncroPO) {
-  const lines = await poLines(d, po);
+export async function planBasket(d: BasketDeps, po: SyncroPO, opts: { includeUncertain?: boolean } = {}) {
   const planned: PlannedLine[] = [];
   const warnings: string[] = [];
-  if (!lines.length) warnings.push("The PO has no line items (or they couldn't be read).");
+  let lines: SyncroPOLine[] = [];
+  try {
+    lines = await poLines(d, po);
+    if (!lines.length) warnings.push("The PO has no items on it.");
+  } catch (e) {
+    warnings.push(`Syncro wouldn't give the PO's items (${(e as Error).message}). Try again in a few minutes.`);
+  }
   for (const l of lines) {
+    const qty = Math.round(Number(l.quantity));
+    if (!Number.isFinite(qty) || qty < 1) {
+      warnings.push(`Product #${l.product_id}: the quantity on the PO is ${l.quantity ?? "blank"}. Left out.`);
+      continue;
+    }
     let p: ProductRow | undefined = getProduct(d.db, l.product_id);
     try {
       p = await refreshProduct(d.db, d.syncro, l.product_id);
@@ -83,7 +100,7 @@ export async function planBasket(d: BasketDeps, po: SyncroPO) {
     planned.push({
       product_id: p.id,
       name: p.description || p.name,
-      quantity: Math.max(1, Math.round(l.quantity)),
+      quantity: qty,
       syncro_cost: l.cost != null && l.cost !== "" ? Number(l.cost) : p.price_cost,
       stockcode: m.stockcode,
       how: m.how,
@@ -99,7 +116,9 @@ export async function planBasket(d: BasketDeps, po: SyncroPO) {
       for (const l of planned) {
         const t = l.stockcode ? by.get(l.stockcode.toUpperCase()) : undefined;
         if (l.stockcode && !t) {
-          warnings.push(`${l.name} (${l.stockcode}): Target didn't recognise this code.`);
+          warnings.push(`${l.name} (${l.stockcode}): Target didn't recognise this code. NOT added to the basket.`);
+          l.how = `Target didn't recognise ${l.stockcode}`;
+          l.stockcode = null;
           continue;
         }
         if (!t) continue;
@@ -113,8 +132,15 @@ export async function planBasket(d: BasketDeps, po: SyncroPO) {
 
   const pct = d.cfg.basket.priceWarnPercent;
   for (const l of planned) {
-    if (!l.stockcode) warnings.push(`${l.name}: no Target code found. NOT added to the basket.`);
-    else if (!l.certain) warnings.push(`${l.name}: matched to ${l.stockcode} by search. Check it's the right item.`);
+    if (!l.stockcode) {
+      if (!/didn't recognise/.test(l.how)) warnings.push(`${l.name}: no Target code found. NOT added to the basket.`);
+    } else if (!l.certain) {
+      warnings.push(
+        opts.includeUncertain
+          ? `${l.name}: matched to ${l.stockcode} by search. Check it's the right item.`
+          : `${l.name}: best guess is ${l.stockcode}, found by search, so it was NOT added. Check it on the Target baskets screen and send from there, or add it to the basket by hand.`,
+      );
+    }
     if (l.target_stock !== undefined && l.target_stock < l.quantity) {
       warnings.push(`${l.name}: ${l.target_stock === 0 ? "OUT OF STOCK" : `only ${l.target_stock} in stock`} at Target (want ${l.quantity}).`);
     }
@@ -122,12 +148,34 @@ export async function planBasket(d: BasketDeps, po: SyncroPO) {
       warnings.push(`${l.name}: Target cost now £${l.target_cost.toFixed(2)} vs £${l.syncro_cost.toFixed(2)} on the PO.`);
     }
   }
-  return { planned, warnings, toSend: planned.filter((l) => l.stockcode).map((l) => ({ stockcode: l.stockcode!, quantity: l.quantity })) };
+  const toSend = planned.filter((l) => l.stockcode && (l.certain || opts.includeUncertain)).map((l) => ({ stockcode: l.stockcode!, quantity: l.quantity }));
+  return { planned, warnings, toSend };
 }
 
-export async function sendBasket(d: BasketDeps, poId: number) {
+/** POs being sent right now, so a double tap or an overlapping check can't make two baskets. */
+const sending = new Set<number>();
+
+/**
+ * Makes the basket. includeUncertain: the owner has seen the preview and tapped Send, so lines matched by
+ * search go in too; the unattended check leaves those out.
+ */
+export async function sendBasket(d: BasketDeps, poId: number, opts: { includeUncertain?: boolean } = {}) {
+  if (sending.has(poId)) throw new Error("This PO's basket is already being made. Give it a minute.");
+  sending.add(poId);
+  try {
+    return await sendBasketOnce(d, poId, opts);
+  } finally {
+    sending.delete(poId);
+  }
+}
+
+async function sendBasketOnce(d: BasketDeps, poId: number, opts: { includeUncertain?: boolean }) {
+  const already = d.db.prepare("SELECT state, target_ref FROM baskets WHERE po_id = ?").get(poId) as { state: string; target_ref: string | null } | undefined;
+  if (already && already.state !== "failed") {
+    throw new Error(`A basket was already made for this PO${already.target_ref ? ` (ref ${already.target_ref})` : ""}. Check it on Target's site rather than making another.`);
+  }
   const po = await d.syncro.getPurchaseOrder(poId);
-  const { planned, warnings, toSend } = await planBasket(d, po);
+  const { planned, warnings, toSend } = await planBasket(d, po, opts);
   const kw = d.cfg.basket.keyword;
   const ref = String(po.number ?? po.id);
   const base = { po_id: po.id, po_number: po.number ?? null };
@@ -141,7 +189,10 @@ export async function sendBasket(d: BasketDeps, poId: number) {
   try {
     res = await d.target.createBasket(ref, toSend, d.cfg.basket.deliveryMethod || undefined);
   } catch (e) {
-    const msg = `Target refused the basket: ${(e as Error).message}`;
+    const timedOut = (e as Error).name === "AbortError" || (e as Error).name === "TimeoutError";
+    const msg = timedOut
+      ? "Target didn't answer within a minute. A basket may or may not have been made: look on Target's site before trying again."
+      : `Target refused the basket: ${(e as Error).message}`;
     await finish(d, po, "failed", null, [msg, ...warnings], null, (e as any).raw ?? null);
     return { ok: false, ...base, warnings: [msg, ...warnings], planned };
   }
@@ -151,7 +202,7 @@ export async function sendBasket(d: BasketDeps, poId: number) {
     return { ok: false, ...base, warnings: [msg, ...warnings], planned };
   }
   if (!res.reference) warnings.push("Target accepted it but no basket reference was found in the reply (see the status page for the raw reply).");
-  await finish(d, po, "sent", res.reference ?? null, warnings, res.request, res.raw, planned);
+  await finish(d, po, "sent", res.reference ?? null, warnings, res.request, res.raw, planned, toSend.length);
   return { ok: true, ...base, reference: res.reference, warnings, planned };
 }
 
@@ -164,13 +215,14 @@ async function finish(
   requestXml: string | null,
   responseXml: string | null,
   planned: PlannedLine[] = [],
+  sentLines = 0,
 ) {
   const kw = d.cfg.basket.keyword;
   const when = ukTime();
   const head =
     state === "sent"
-      ? `Target basket created ${when}${targetRef ? ` - ref ${targetRef}` : ""}. NOT submitted: log in to Target, check and place it, then set this PO to Ordered.`
-      : `Target basket NOT created ${when}. Fix the problem and type ${kw} again to retry.`;
+      ? `Target basket created ${when}${targetRef ? ` - ref ${targetRef}` : ""}${sentLines < planned.length ? ` with ${sentLines} of ${planned.length} items` : ""}. NOT submitted: log in to Target, check and place it, then set this PO to Ordered.`
+      : `Target basket NOT created ${when}. To retry, fix the problem and delete the word FAILED from the line above.`;
   const body = [head, ...warnings.map((w) => `- ${w}`)].join("\n");
   const notes = markNotes(po.general_notes ?? "", kw, state === "sent" ? `${kw} SENT` : `${kw} FAILED`, body);
   try {
@@ -187,7 +239,7 @@ async function finish(
          warnings = excluded.warnings, request_xml = excluded.request_xml, response_xml = excluded.response_xml`,
     )
     .run(po.id, po.number ?? null, state, targetRef, now(), JSON.stringify(warnings), requestXml, responseXml);
-  const lines = planned.map((l) => `  ${l.quantity} x ${l.name}${l.stockcode ? ` [${l.stockcode}]` : " [NOT MATCHED]"}`).join("\n");
+  const lines = planned.map((l) => `  ${l.quantity} x ${l.name}${!l.stockcode ? " [NOT MATCHED]" : ` [${l.stockcode}]${l.certain || sentLines === planned.length ? "" : " (guess: check)"}`}`).join("\n");
   await sendMail(
     d.cfg.mail,
     state === "sent" ? `Target basket ready for PO ${po.number ?? po.id}` : `Target basket FAILED for PO ${po.number ?? po.id}`,
@@ -196,26 +248,51 @@ async function finish(
   log.info("basket.done", { po: po.id, state, warnings: warnings.length });
 }
 
-/** The poll: open Target POs with BASKET in the notes. */
+/** Why the unattended check can't run, in the owner's words; "" when it can. */
+export function basketsOff(d: BasketDeps): string {
+  if (!d.syncro.configured) return "The Syncro key isn't set.";
+  if (!d.target.configured) return "The Target account code and security code aren't set.";
+  if (!d.cfg.basket.enabled) return "Automatic baskets are switched off (BASKET_ENABLED).";
+  return "";
+}
+
+let polling = false;
+/** The poll: open Target POs with BASKET in the notes. Remembers when it last ran and what went wrong. */
 export async function pollBaskets(d: BasketDeps) {
-  if (!d.cfg.basket.enabled || !d.syncro.configured || !d.target.configured) return [];
-  const pos = await d.syncro.listPurchaseOrders({ status: "open", vendor_id: d.cfg.syncro.targetVendorId });
+  if (basketsOff(d) || polling) return [];
+  polling = true;
   const out = [];
-  for (const po of pos) {
-    if (!wantsBasket(po.general_notes, d.cfg.basket.keyword)) continue;
-    const done = d.db.prepare("SELECT state FROM baskets WHERE po_id = ?").get(po.id) as { state: string } | undefined;
-    if (done?.state === "sent") continue; // already made; BASKET typed again by mistake
-    out.push(await sendBasket(d, po.id));
+  try {
+    const pos = await d.syncro.listPurchaseOrders({ status: "open", vendor_id: d.cfg.syncro.targetVendorId });
+    for (const po of pos) {
+      if (!wantsBasket(po.general_notes, d.cfg.basket.keyword)) continue;
+      const done = d.db.prepare("SELECT state FROM baskets WHERE po_id = ?").get(po.id) as { state: string } | undefined;
+      if (done && done.state !== "failed") continue; // already made; BASKET typed again by mistake
+      out.push(await sendBasket(d, po.id));
+    }
+    kvSet(d.db, "basket_poll", JSON.stringify({ at: now(), error: "" }));
+  } catch (e) {
+    kvSet(d.db, "basket_poll", JSON.stringify({ at: now(), error: (e as Error).message }));
+    throw e;
+  } finally {
+    polling = false;
   }
   return out;
+}
+
+/** Replaces the Target account and security codes in request XML kept from before they were masked. */
+export function scrubStoredXml(db: DB) {
+  const rows = db.prepare("SELECT po_id, request_xml FROM baskets WHERE request_xml LIKE '%<securitycode>%' AND request_xml NOT LIKE '%<securitycode>***</securitycode>%'").all() as { po_id: number; request_xml: string }[];
+  for (const r of rows) db.prepare("UPDATE baskets SET request_xml = ? WHERE po_id = ?").run(maskXml(r.request_xml), r.po_id);
 }
 
 // ---------------- dispatch tracking ----------------
 
 /** The Target order number for a PO: "Target order: 123456" typed in the notes wins, else the basket reference. */
 export function orderNumberFor(notes: string | null, basketRef: string | null): string | null {
-  const m = /target\s+order(?:\s*(?:no|number|#))?\s*[:#]?\s*([A-Z0-9][A-Z0-9/-]{3,})/i.exec(notes ?? "");
-  return m ? m[1] : basketRef;
+  // must contain a digit, so "Target order placed Monday" isn't read as order number "placed"
+  const m = /target\s+order(?:\s*(?:no|number|#))?\s*[:#]?\s*([A-Z0-9/-]*\d[A-Z0-9/-]*)/i.exec(notes ?? "");
+  return m && m[1]!.length >= 4 ? m[1]! : basketRef;
 }
 
 export async function pollTracking(d: BasketDeps) {
@@ -285,11 +362,27 @@ export async function previewImport(d: BasketDeps, orderNumber: string) {
       : lines.some((l) => !l.product_id)
         ? "Some items aren't in Syncro yet. Scan them in with the stock take screen first, or they'll be left off the PO."
         : "All items matched.";
-  return { status: s, lines, message };
+  const { request: _request, raw: _raw, ...status } = s; // the request holds the Target codes: never sent to the browser
+  return { status, lines, message };
 }
+
+const importing = new Set<string>();
 
 /** Step 2 (after a tap): create the PO with the matched lines. */
 export async function importOrder(d: BasketDeps, orderNumber: string) {
+  const key = orderNumber.trim().toUpperCase();
+  const before = kvGet(d.db, `imported_order:${key}`);
+  if (before) throw new Error(`Target order ${orderNumber} was already imported as Syncro PO ${before}.`);
+  if (importing.has(key)) throw new Error("This order is already being imported. Give it a minute.");
+  importing.add(key);
+  try {
+    return await importOrderOnce(d, orderNumber.trim());
+  } finally {
+    importing.delete(key);
+  }
+}
+
+async function importOrderOnce(d: BasketDeps, orderNumber: string) {
   const { status, lines } = await previewImport(d, orderNumber);
   const matched = lines.filter((l) => l.product_id);
   if (!matched.length) throw new Error("No lines matched Syncro products, so no PO was created.");
@@ -299,6 +392,7 @@ export async function importOrder(d: BasketDeps, orderNumber: string) {
     { vendor_id: d.cfg.syncro.targetVendorId, general_notes: notes },
     matched.map((l) => ({ product_id: l.product_id!, quantity: l.quantity, cost: l.price ?? undefined })),
   );
+  kvSet(d.db, `imported_order:${orderNumber.toUpperCase()}`, String(po.number ?? po.id));
   logChange(d.db, { kind: "po_create", new_value: { po: po.id, order: orderNumber, lines: matched.length } });
   const got = po.line_items?.length ?? null;
   if (got !== null && got < matched.length) problems.push(`Syncro shows ${got} of ${matched.length} lines on the new PO. Check it.`);

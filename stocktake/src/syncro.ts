@@ -76,20 +76,41 @@ export class SyncroClient {
     return Boolean(this.token);
   }
 
-  async request<T = any>(method: string, path: string, body?: unknown): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
+  /** Every call waits its turn here, so calls started at the same moment still go out spaced apart. */
+  private turn: Promise<void> = Promise.resolve();
+  private async pace() {
+    const mine = this.turn.then(async () => {
       const wait = this.last + this.gapMs - Date.now();
       if (wait > 0) await sleep(wait);
       this.last = Date.now();
-      const res = await this.fetchImpl(this.base + path, {
-        method,
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          Accept: "application/json",
-          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-        },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      });
+    });
+    this.turn = mine.catch(() => {});
+    await mine;
+  }
+
+  async request<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      await this.pace();
+      let res: Response;
+      try {
+        res = await this.fetchImpl(this.base + path, {
+          method,
+          headers: {
+            Authorization: `Bearer ${this.token}`,
+            Accept: "application/json",
+            ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (e) {
+        const slow = (e as Error).name === "TimeoutError" || (e as Error).name === "AbortError";
+        throw new Error(
+          slow
+            ? `Syncro didn't answer in 30 seconds.${method === "GET" ? "" : " The change may or may not have gone through: check before trying again."}`
+            : `Can't reach Syncro (${(e as Error).message}). Check the internet connection.${method === "GET" ? "" : " Nothing was saved."}`,
+        );
+      }
       if (res.status === 429 && attempt < 4) {
         await sleep((Number(res.headers.get("retry-after")) || 10) * 1000);
         continue;
@@ -107,7 +128,8 @@ export class SyncroClient {
       const r = await this.request<{ products: SyncroProduct[]; meta?: { total_pages?: number } }>("GET", `/products?page=${page}`);
       const list = r.products ?? [];
       if (list.length) yield list;
-      if (!list.length || page >= (r.meta?.total_pages ?? page)) return;
+      // keep going until an empty page unless Syncro says how many pages there are
+      if (!list.length || (r.meta?.total_pages !== undefined && page >= r.meta.total_pages)) return;
     }
   }
 
@@ -195,7 +217,7 @@ export class SyncroClient {
     }
     // Filter again locally in case the server ignores a parameter.
     return out.filter(
-      (p) => (!params.status || p.status === params.status) && (!params.vendor_id || Number(p.vendor_id) === params.vendor_id),
+      (p) => (!params.status || String(p.status).toLowerCase() === params.status.toLowerCase()) && (!params.vendor_id || Number(p.vendor_id) === params.vendor_id),
     );
   }
 

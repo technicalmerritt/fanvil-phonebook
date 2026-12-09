@@ -281,6 +281,7 @@ export interface SaveInput {
   location?: string; // the area being counted ("iPhone drawer 3")
   replaceLocation?: boolean; // product already has a different location: owner said yes, change it
   serials?: string[];
+  key?: string; // made by the screen for each save; sent again unchanged when it retries the same save
 }
 
 export interface SaveResult {
@@ -292,19 +293,56 @@ export interface SaveResult {
   warnings: string[];
 }
 
-export async function saveCount(d: Deps, inp: SaveInput): Promise<SaveResult> {
+/** The most one save may count. A barcode scanned into the count box is 8+ digits, so this stops it becoming a quantity. */
+export const MAX_COUNT = 9999;
+function checkCount(counted: number) {
+  if (!Number.isFinite(counted) || counted < 0) throw new Error("Count must be 0 or more");
+  if (counted > MAX_COUNT) throw new Error(`${counted.toLocaleString("en-GB")} is too many for one count (did a barcode go in the count box?). The most is ${MAX_COUNT.toLocaleString("en-GB")}.`);
+}
+
+/**
+ * One change at a time per product. The phone and the PC can both save the same product in the same second;
+ * without this the two saves read the same starting quantity and one count is lost.
+ */
+const queues = new Map<number, Promise<unknown>>();
+export function oneAtATime<T>(productId: number, fn: () => Promise<T>): Promise<T> {
+  const run = (queues.get(productId) ?? Promise.resolve()).catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  queues.set(productId, tail);
+  void tail.then(() => {
+    if (queues.get(productId) === tail) queues.delete(productId);
+  });
+  return run;
+}
+
+/**
+ * Saves the app has started but not finished, by the key the screen sent with them. If the write reached
+ * Syncro but the reply was lost, the screen tries again with the same key: the count is then finished from
+ * where it stopped rather than added a second time.
+ */
+const started = new Map<string, { oldQty: number; newQty: number; newCounted: number; mode: "set" | "add"; at: number }>();
+
+export function saveCount(d: Deps, inp: SaveInput): Promise<SaveResult> {
+  return oneAtATime(inp.productId, () => saveCountNow(d, inp));
+}
+
+async function saveCountNow(d: Deps, inp: SaveInput): Promise<SaveResult> {
   const session = requireSession(d.db, inp.sessionId);
   const mult = Math.max(1, Math.floor(inp.multiplier ?? 1));
   const serials = (inp.serials ?? []).map((s) => s.trim()).filter(Boolean);
-  const p = await refreshProduct(d.db, d.syncro, inp.productId);
   const counted = serials.length ? serials.length : Math.floor(inp.qty) * mult;
-  if (!Number.isFinite(counted) || counted < 0) throw new Error("Count must be 0 or more");
+  checkCount(counted);
+  const p = await refreshProduct(d.db, d.syncro, inp.productId);
 
   const prev = sessionCount(d.db, session.id, p.id);
-  const mode: "set" | "add" = prev ? "add" : "set";
-  const oldQty = p.quantity;
-  const newQty = mode === "set" ? counted : oldQty + counted;
-  const newCounted = mode === "set" ? counted : prev!.counted + counted;
+  for (const [k, v] of started) if (Date.now() - v.at > 15 * 60_000) started.delete(k);
+  const key = inp.key ? `${session.id}:${p.id}:${inp.key}` : "";
+  const again = key ? started.get(key) : undefined;
+  const mode: "set" | "add" = again?.mode ?? (prev ? "add" : "set");
+  const oldQty = again?.oldQty ?? p.quantity;
+  const newQty = again?.newQty ?? (mode === "set" ? counted : oldQty + counted);
+  const newCounted = again?.newCounted ?? (mode === "set" ? counted : prev!.counted + counted);
+  if (key) started.set(key, { oldQty, newQty, newCounted, mode, at: Date.now() });
   const warnings: string[] = [];
   const changeIds: number[] = [];
 
@@ -347,6 +385,7 @@ export async function saveCount(d: Deps, inp: SaveInput): Promise<SaveResult> {
     if (prev) d.db.prepare("UPDATE counts SET counted = ?, updated_at = ? WHERE session_id = ? AND product_id = ?").run(newCounted, now(), session.id, p.id);
     else d.db.prepare("INSERT INTO counts (session_id, product_id, counted, qty_before, updated_at) VALUES (?, ?, ?, ?, ?)").run(session.id, p.id, newCounted, oldQty, now());
   });
+  if (key) started.delete(key);
 
   const loc = inp.location?.trim();
   if (loc !== undefined) d.db.prepare("UPDATE sessions SET last_location = ? WHERE id = ?").run(loc ?? "", session.id);
@@ -400,6 +439,9 @@ export async function createProduct(d: Deps, inp: CreateInput): Promise<SaveResu
   if (inp.cost != null && !(inp.cost >= 0)) throw new Error("Cost must be a number");
   // No price yet is fine: it goes on the review screen's "Needs a price" list, to price in one go later.
   const retail = inp.retail ?? (inp.cost ? suggestRetail(inp.cost, d.cfg.pricing) : null);
+  // check the count before anything is made in Syncro, so a bad count can't leave a product behind
+  const serialCount = (inp.serials ?? []).filter((x) => x.trim()).length;
+  checkCount(serialCount || Math.floor(inp.qty) * Math.max(1, Math.floor(inp.multiplier ?? 1)));
   if (inp.barcode && findByBarcode(d.db, inp.barcode).some((p) => !p.disabled)) {
     throw new Error("That barcode is already on a Syncro product. Scan it again to count it.");
   }
@@ -533,6 +575,11 @@ export function unignoreBarcode(db: DB, barcode: string) {
 // ---------------- undo ----------------
 
 export async function undoChange(d: Deps, changeId: number): Promise<string> {
+  const pid = (d.db.prepare("SELECT product_id FROM changes WHERE id = ?").get(changeId) as { product_id: number } | undefined)?.product_id;
+  return pid ? oneAtATime(pid, () => undoChangeNow(d, changeId)) : undoChangeNow(d, changeId);
+}
+
+async function undoChangeNow(d: Deps, changeId: number): Promise<string> {
   const c = d.db.prepare("SELECT * FROM changes WHERE id = ?").get(changeId) as
     | { id: number; kind: string; product_id: number; session_id: number | null; old_value: string | null; new_value: string | null; note: string | null; undone_at: string | null }
     | undefined;
@@ -549,6 +596,15 @@ export async function undoChange(d: Deps, changeId: number): Promise<string> {
   switch (c.kind) {
     case "quantity": {
       const old = Number(parse(c.old_value));
+      // Only the newest count of a product can be undone, and only while Syncro still shows what that count left.
+      // Otherwise putting the old number back would wipe out a later count or the sales made since.
+      const later = d.db.prepare("SELECT id FROM changes WHERE product_id = ? AND kind = 'quantity' AND undone_at IS NULL AND id > ?").get(c.product_id, c.id);
+      if (later) throw new Error("This product has been counted again since. Undo the newest count first.");
+      const live = await refreshProduct(d.db, d.syncro, c.product_id);
+      const left = Number(parse(c.new_value));
+      if (live.quantity !== left) {
+        throw new Error(`Syncro now shows ${live.quantity}, not the ${left} this count left, so stock has moved since (a sale or delivery). Not undone: count the product again instead.`);
+      }
       upsertProduct(d.db, await d.syncro.setQuantity(c.product_id, old));
       const note = parse(c.note) as { counted_before: number | null } | null;
       if (c.session_id) {
@@ -667,23 +723,73 @@ export function review(db: DB, sessionId: number) {
   };
 }
 
+/** Past and current stock takes, newest first, with how much each one changed. */
+export function listSessions(db: DB) {
+  return db
+    .prepare(
+      `SELECT s.id, s.name, s.status, s.started_at, s.finished_at, count(c.product_id) AS products,
+              coalesce(sum(c.counted), 0) AS units, coalesce(sum(CASE WHEN c.counted <> c.qty_before THEN 1 ELSE 0 END), 0) AS changed
+       FROM sessions s LEFT JOIN counts c ON c.session_id = s.id GROUP BY s.id ORDER BY s.id DESC LIMIT 100`,
+    )
+    .all();
+}
+
+/**
+ * One stock take as a spreadsheet (CSV): what Syncro had, what was counted, the difference and what that
+ * difference is worth at cost. For the accountant, or to see where stock went missing.
+ */
+export function sessionCsv(db: DB, sessionId: number): string {
+  const rows = db
+    .prepare(
+      `SELECT c.product_id, p.name, p.description, p.upc_raw, p.physical_location, c.qty_before, c.counted, c.created_new, p.price_cost, p.price_retail, c.updated_at
+       FROM counts c LEFT JOIN products p ON p.id = c.product_id WHERE c.session_id = ? ORDER BY lower(coalesce(p.physical_location, '')), lower(coalesce(p.description, p.name, ''))`,
+    )
+    .all(sessionId) as any[];
+  // a cell starting with = + - @ is a formula to a spreadsheet: put a ' in front so product names can't run one
+  const cell = (v: unknown) => {
+    let t = v === null || v === undefined ? "" : String(v);
+    if (typeof v === "string" && /^[=+\-@]/.test(t)) t = `'${t}`;
+    return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
+  const out = [["Syncro ID", "Name", "Description", "Barcode", "Location", "New product", "In Syncro before", "Counted", "Difference", "Cost each", "Difference at cost", "Counted value at cost", "Retail each", "Last counted"]];
+  let diffValue = 0, total = 0;
+  for (const r of rows) {
+    const diff = r.counted - r.qty_before;
+    const cost = Number(r.price_cost) || 0;
+    diffValue += diff * cost;
+    total += r.counted * cost;
+    out.push([r.product_id, r.name ?? "(no longer in Syncro)", r.description ?? "", r.upc_raw ? `${String(r.upc_raw).trim()}` : "", r.physical_location ?? "", r.created_new ? "yes" : "", r.qty_before, r.counted, diff, money(cost), money(diff * cost), money(r.counted * cost), money(Number(r.price_retail) || 0), r.updated_at]);
+  }
+  out.push([], ["", "Totals", "", "", "", "", "", "", "", "", money(diffValue), money(total)]);
+  return "\ufeff" + out.map((line) => line.map(cell).join(",")).join("\r\n") + "\r\n";
+}
+
 /** Sets the ticked products to 0. Only ever called from the review screen's button. */
 export async function zeroProducts(d: Deps, sessionId: number, ids: number[]) {
   requireSession(d.db, sessionId);
   const ok: number[] = [];
   const failed: { id: number; error: string }[] = [];
-  for (const id of ids) {
+  const skipped: number[] = [];
+  for (const id of [...new Set(ids)]) {
     try {
-      const p = await refreshProduct(d.db, d.syncro, id);
-      if (p.quantity !== 0) upsertProduct(d.db, await d.syncro.setQuantity(id, 0));
-      logChange(d.db, { session_id: sessionId, product_id: id, kind: "quantity", old_value: p.quantity, new_value: 0, note: JSON.stringify({ mode: "zero", counted_before: null }) });
-      d.db.prepare("INSERT OR REPLACE INTO counts (session_id, product_id, counted, qty_before, updated_at) VALUES (?, ?, 0, ?, ?)").run(sessionId, id, p.quantity, now());
-      ok.push(id);
+      await oneAtATime(id, async () => {
+        // counted since the list was shown (on the phone, say): it is not "not found", so leave it alone
+        if (sessionCount(d.db, sessionId, id)) {
+          skipped.push(id);
+          return;
+        }
+        const p = await refreshProduct(d.db, d.syncro, id);
+        if (p.quantity !== 0) upsertProduct(d.db, await d.syncro.setQuantity(id, 0));
+        logChange(d.db, { session_id: sessionId, product_id: id, kind: "quantity", old_value: p.quantity, new_value: 0, note: JSON.stringify({ mode: "zero", counted_before: null }) });
+        d.db.prepare("INSERT INTO counts (session_id, product_id, counted, qty_before, updated_at) VALUES (?, ?, 0, ?, ?)").run(sessionId, id, p.quantity, now());
+        ok.push(id);
+      });
     } catch (e) {
       failed.push({ id, error: (e as Error).message });
     }
   }
-  return { ok, failed };
+  return { ok, failed, skipped };
 }
 
 // ---------------- pricing afterwards ----------------
@@ -737,7 +843,8 @@ export function parsePriceTable(db: DB, cfg: Config, text: string): { rows: Pric
     if (!line || /^[|\s:-]+$/.test(line)) continue; // blank or markdown separator
     const cells = splitCells(line);
     const lower = cells.map((c) => c.toLowerCase());
-    if (lower.some((c) => /\bcost\b/.test(c) || /\bretail\b/.test(c) || c === "id")) {
+    // a header has column names and no prices ("Low Cost HDMI Cable | 4.99" is a product, not a header)
+    if (lower.some((c) => /\bcost\b/.test(c) || /\bretail\b/.test(c) || c === "id") && !cells.some((c) => /^#?£?\s*\d+(\.\d{1,2})?$/.test(c))) {
       costCol = lower.findIndex((c) => /\bcost\b/.test(c));
       retailCol = lower.findIndex((c) => /\bretail\b|\bsell\b/.test(c));
       idCol = lower.findIndex((c) => c === "id" || c === "#");
@@ -775,6 +882,11 @@ export function parsePriceTable(db: DB, cfg: Config, text: string): { rows: Pric
       retail = suggestRetail(cost, cfg.pricing);
       retailSuggested = retail != null;
     }
+    // the shop's rule: a retail price already in Syncro is never lowered from here
+    if (retail != null && oldRetail && retail < oldRetail) {
+      problems.push(`${p.name}: Syncro's price £${oldRetail.toFixed(2)} is higher than £${retail.toFixed(2)}, so it stays at £${oldRetail.toFixed(2)}. Lower it in Syncro if you mean to.`);
+      retail = oldRetail;
+    }
     rows.push({ id: p.id, name: p.name, oldCost, oldRetail, cost: cost ?? oldCost, retail: retail ?? oldRetail, retailSuggested });
   }
   return { rows, problems };
@@ -784,12 +896,20 @@ export function parsePriceTable(db: DB, cfg: Config, text: string): { rows: Pric
 export async function applyPrices(d: Deps, sessionId: number | null, rows: { id: number; cost: number | null; retail: number | null }[]) {
   const ok: number[] = [];
   const failed: { id: number; error: string }[] = [];
+  const kept: { id: number; name: string; retail: number }[] = [];
   for (const r of rows) {
     try {
       const p = await refreshProduct(d.db, d.syncro, r.id);
       const fields: Record<string, number> = {};
       if (r.cost != null && r.cost >= 0) fields.price_cost = Math.round(r.cost * 100) / 100;
-      if (r.retail != null && r.retail >= 0) fields.price_retail = Math.round(r.retail * 100) / 100;
+      if (r.retail != null && r.retail > 0) fields.price_retail = Math.round(r.retail * 100) / 100;
+      // never lower a retail price that is already in Syncro (checked against the live price, not the preview's)
+      if (fields.price_retail !== undefined && p.price_retail && fields.price_retail < p.price_retail) {
+        kept.push({ id: r.id, name: p.name, retail: p.price_retail });
+        delete fields.price_retail;
+      }
+      if (fields.price_cost === p.price_cost) delete fields.price_cost;
+      if (fields.price_retail === p.price_retail) delete fields.price_retail;
       if (!Object.keys(fields).length) continue;
       upsertProduct(d.db, await d.syncro.updateProduct(r.id, fields));
       logChange(d.db, {
@@ -804,5 +924,5 @@ export async function applyPrices(d: Deps, sessionId: number | null, rows: { id:
       failed.push({ id: r.id, error: (e as Error).message });
     }
   }
-  return { ok, failed };
+  return { ok, failed, kept };
 }
