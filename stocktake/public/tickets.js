@@ -1,0 +1,220 @@
+/* Price tickets page. Plain JS, no build step. */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const money = (v) => (v == null || v === "" ? "no price" : `£${Number(v).toFixed(2)}`);
+const FLAGS = ["", "New in", "Offer", "Best seller", "Refurbished", "Last one", "Staff pick"];
+
+let state = { tickets: [], brand: {}, addons: [], sizes: [], ai: false };
+let ticked = new Set();
+let openId = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (r.status === 401) { location.href = "/login"; throw new Error("Log in"); }
+  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+let toastTimer;
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 3500);
+}
+async function run(fn) { try { return await fn(); } catch (e) { toast(e.message); } }
+const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+// ---------------- tickets ----------------
+function render() {
+  $("#count").textContent = state.tickets.length;
+  $("#tickets").innerHTML = state.tickets.length ? state.tickets.map((t) => {
+    const notes = [];
+    if (t.gone) notes.push(`<span class="badge warn">Switched off in Syncro</span>`);
+    if (t.price == null) notes.push(`<span class="badge warn">No price in Syncro</span>`);
+    if (t.priceChanged) notes.push(`<span class="badge warn">Price changed: print again</span>`);
+    else if (!t.printedAt) notes.push(`<span class="badge">Not printed yet</span>`);
+    else notes.push(`<span class="badge ok">Printed ${new Date(t.printedAt).toLocaleDateString("en-GB")}</span>`);
+    if (t.quantity <= 0) notes.push(`<span class="badge">None in stock</span>`);
+    return `<li class="tk" data-id="${t.id}">
+      <input type="checkbox" class="pick" ${ticked.has(t.id) ? "checked" : ""} ${t.gone ? "disabled" : ""}>
+      <div class="grow"><div class="name"><b>${esc(t.data.headline)}</b></div>
+        <div class="muted small">${esc(t.name)}${t.location ? ` · ${esc(t.location)}` : ""} · ${t.addons.length} add-on(s)</div><div>${notes.join("")}</div></div>
+      <div class="qty">${money(t.price)}</div>
+      <button class="btnEdit small">${openId === t.id ? "Close" : "Edit"}</button>
+      ${openId === t.id ? editor(t) : ""}
+    </li>`;
+  }).join("") : `<li class="muted">No tickets yet. Search for a product above.</li>`;
+  $("#tickAll").checked = state.tickets.length > 0 && state.tickets.every((t) => t.gone || ticked.has(t.id));
+}
+
+function editor(t) {
+  const d = t.data;
+  const custom = d.flag && !FLAGS.includes(d.flag);
+  return `<div class="edit">
+    <label>Headline <input class="eHead" maxlength="90" value="${esc(d.headline)}"></label>
+    <label>Selling points, one per line (A4 shows 6, A5 5, A6 4, A7 2)
+      <textarea class="eBullets" rows="6">${esc(d.bullets.join("\n"))}</textarea></label>
+    ${state.ai ? `<button class="btnAi small">Rewrite as selling points (AI)</button>` : ""}
+    <div class="row">
+      <label>Corner flag <select class="eFlag">${FLAGS.map((f) => `<option ${f === d.flag ? "selected" : ""} value="${esc(f)}">${f || "None"}</option>`).join("")}${custom ? `<option selected value="${esc(d.flag)}">${esc(d.flag)}</option>` : ""}</select></label>
+      <label>Was price (optional) <input class="eWas" inputmode="decimal" placeholder="e.g. 149.99" value="${d.was ?? ""}"></label>
+    </div>
+    <div class="small muted">Only put a "was" price if you really sold it at that price recently.</div>
+    <div style="margin-top:8px"><b>Add-ons on this ticket</b> <span class="muted small">(A4 and A5 show 3, A6 2, A7 1, in this order)</span>
+      ${state.addons.filter((a) => !a.missing && a.id !== t.id).map((a) => `<label class="row"><input type="checkbox" class="eAddon" value="${a.id}" ${d.addons.includes(a.id) ? "checked" : ""} style="width:auto"> ${esc(a.label)} <span class="muted">+ ${money(a.price)}</span></label>`).join("") || `<div class="muted small">No add-ons set up yet. Add some under "Add-ons you offer".</div>`}
+    </div>
+    <div class="row" style="margin-top:8px"><button class="btnSave primary">Save</button><button class="btnPreview">Preview</button><span class="spacer"></span><button class="btnRemove">Remove ticket</button></div>
+  </div>`;
+}
+
+const readEditor = (li) => ({
+  headline: $(".eHead", li).value,
+  bullets: $(".eBullets", li).value.split("\n").map((s) => s.trim()).filter(Boolean),
+  flag: $(".eFlag", li).value,
+  was: $(".eWas", li).value.trim() === "" ? null : Number($(".eWas", li).value.replace(/[£,\s]/g, "")),
+  // keep the add-on list order (the order they print in)
+  addons: [...li.querySelectorAll(".eAddon:checked")].map((c) => Number(c.value)),
+});
+
+$("#tickets").addEventListener("click", (ev) => run(async () => {
+  const li = ev.target.closest("li[data-id]");
+  if (!li) return;
+  const id = Number(li.dataset.id);
+  if (ev.target.classList.contains("pick")) { ev.target.checked ? ticked.add(id) : ticked.delete(id); render(); return; }
+  if (ev.target.classList.contains("btnEdit")) { openId = openId === id ? null : id; render(); return; }
+  if (ev.target.classList.contains("btnSave")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); openId = null; render(); toast("Saved"); return; }
+  if (ev.target.classList.contains("btnPreview")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); render(); window.open(`/tickets/print?ids=${id}&size=${$("#size").value}`, "_blank"); return; }
+  if (ev.target.classList.contains("btnRemove")) { if (!confirm("Remove this ticket? The product stays in Syncro.")) return; ticked.delete(id); openId = null; state = await api("/api/tickets/remove", { productId: id }); render(); return; }
+  if (ev.target.classList.contains("btnAi")) {
+    ev.target.disabled = true; ev.target.textContent = "Writing…";
+    try { const r = await api("/api/tickets/ai", { productId: id }); $(".eHead", li).value = r.headline; $(".eBullets", li).value = r.bullets.join("\n"); toast("Check the wording, then Save"); }
+    finally { ev.target.disabled = false; ev.target.textContent = "Rewrite as selling points (AI)"; }
+  }
+}));
+$("#tickAll").onchange = (e) => { ticked = new Set(e.target.checked ? state.tickets.filter((t) => !t.gone).map((t) => t.id) : []); render(); };
+
+// ---------------- search ----------------
+function searchBox(input, list, onPick) {
+  input.addEventListener("input", debounce(() => run(async () => {
+    const q = input.value.trim();
+    if (q.length < 2) { list.innerHTML = ""; return; }
+    const hits = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    list.innerHTML = hits.length ? hits.slice(0, 12).map((p) => `<li class="hit" data-id="${p.id}" data-name="${esc(p.description && p.description.length <= 60 ? p.description : p.name)}"><div class="grow"><div class="name">${esc(p.name)}</div><div class="muted small">${esc((p.description || "").slice(0, 90))}</div></div><div class="qty">${money(p.price_retail)}</div></li>`).join("") : `<li class="muted">Nothing found</li>`;
+  })));
+  list.addEventListener("click", (ev) => { const li = ev.target.closest("li[data-id]"); if (li) { onPick(Number(li.dataset.id), li.dataset.name); input.value = ""; list.innerHTML = ""; } });
+}
+searchBox($("#q"), $("#hits"), (id) => run(async () => { state = await api("/api/tickets/add", { productId: id }); ticked.add(id); openId = id; render(); }));
+
+// ---------------- add-ons ----------------
+function renderAddons() {
+  $("#addons").innerHTML = state.addons.map((a, i) => `<li class="tk" data-i="${i}"><div class="grow">
+      <label>What the customer reads <input class="aLabel" maxlength="60" value="${esc(a.label)}"></label>
+      <label>Reason to buy <input class="aPitch" maxlength="80" value="${esc(a.pitch)}"></label>
+      <label>Suggest for (words, separated by commas) <input class="aFor" maxlength="300" value="${esc(a.for)}" placeholder="laptop, desktop, pc"></label>
+      <div class="small ${a.missing ? "err" : "muted"}">${a.missing ? "Not in Syncro any more" : `Syncro price ${money(a.price)}`} · product ${a.id}</div>
+    </div><button class="aDel small">Remove</button></li>`).join("") + (state.addons.length ? `<li><button id="btnSaveAddons" class="primary">Save add-ons</button></li>` : "");
+}
+const readAddons = () => [...document.querySelectorAll("#addons li[data-i]")].map((li) => ({ id: state.addons[Number(li.dataset.i)].id, label: $(".aLabel", li).value, pitch: $(".aPitch", li).value, for: $(".aFor", li).value }));
+$("#addons").addEventListener("click", (ev) => run(async () => {
+  if (ev.target.classList.contains("aDel")) { const i = Number(ev.target.closest("li").dataset.i); state = await api("/api/tickets/addons", { addons: readAddons().filter((_, n) => n !== i) }); renderAddons(); render(); }
+  if (ev.target.id === "btnSaveAddons") { state = await api("/api/tickets/addons", { addons: readAddons() }); renderAddons(); render(); toast("Add-ons saved"); }
+}));
+searchBox($("#aq"), $("#ahits"), (id, name) => run(async () => {
+  if (state.addons.some((a) => a.id === id)) return toast("That's already an add-on");
+  state = await api("/api/tickets/addons", { addons: [...readAddons(), { id, label: name, pitch: "", for: "" }] });
+  renderAddons(); render();
+}));
+
+// ---------------- branding ----------------
+function renderBrand() {
+  const b = state.brand;
+  $("#bName").value = b.name; $("#bTagline").value = b.tagline; $("#bPromise").value = b.promise; $("#bContact").value = b.contact;
+  $("#bPrimary").value = b.primary || "#1d3557"; $("#bAccent").value = b.accent || "#e63946"; $("#bLogo").checked = b.logo;
+}
+const saveBrand = () => run(async () => {
+  state = await api("/api/tickets/brand", { name: $("#bName").value, tagline: $("#bTagline").value, promise: $("#bPromise").value, contact: $("#bContact").value, primary: $("#bPrimary").value, accent: $("#bAccent").value, logo: $("#bLogo").checked });
+  renderBrand(); toast("Branding saved");
+});
+$("#btnSaveBrand").onclick = saveBrand;
+$("#logo").onerror = () => { $("#logo").hidden = true; $("#noLogo").hidden = false; $("#btnFromLogo").disabled = true; };
+
+/** The main colours in the logo, most used first. Skips white, black, greys and see-through pixels. */
+function logoColours(img) {
+  const c = document.createElement("canvas");
+  const scale = Math.min(1, 160 / Math.max(img.naturalWidth, img.naturalHeight));
+  c.width = Math.max(1, Math.round(img.naturalWidth * scale)); c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const g = c.getContext("2d");
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const px = g.getImageData(0, 0, c.width, c.height).data;
+  const buckets = new Map();
+  let dark = 0, total = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const [r, gr, b, a] = [px[i], px[i + 1], px[i + 2], px[i + 3]];
+    if (a < 200) continue;
+    total++;
+    const max = Math.max(r, gr, b), min = Math.min(r, gr, b);
+    if (max < 60) { dark++; continue; }
+    if (min > 225 || max - min < 40) continue;
+    const key = `${r >> 4},${gr >> 4},${b >> 4}`;
+    const e = buckets.get(key) ?? { n: 0, r: 0, g: 0, b: 0 };
+    e.n++; e.r += r; e.g += gr; e.b += b; buckets.set(key, e);
+  }
+  const hex = (e) => "#" + [e.r, e.g, e.b].map((v) => Math.round(v / e.n).toString(16).padStart(2, "0")).join("");
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const far = (a, b) => { const [x, y] = [rgb(a), rgb(b)]; return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) > 70; };
+  const out = [];
+  for (const e of [...buckets.values()].sort((a, b) => b.n - a.n)) {
+    const h = hex(e);
+    if (out.every((o) => far(o, h))) out.push(h);
+    if (out.length === 5) break;
+  }
+  if (total && dark / total > 0.2) out.push("#111111");
+  return out;
+}
+function pickFromLogo(quiet) {
+  let cols = [];
+  try { cols = logoColours($("#logo")); } catch { /* logo not loaded */ }
+  if (!cols.length) { if (!quiet) toast("Couldn't read colours from the logo. Pick them by hand."); return false; }
+  $("#bPrimary").value = cols[0];
+  $("#bAccent").value = cols[1] || cols[0];
+  $("#swatches").innerHTML = `<span class="muted small">In your logo (tap to use as the main colour, hold Shift for highlight):</span>` + cols.map((c) => `<span class="sw" title="${c}" data-c="${c}" style="background:${c}"></span>`).join("");
+  return true;
+}
+$("#btnFromLogo").onclick = () => { if (pickFromLogo(false)) toast("Colours picked. Tap Save branding to keep them."); };
+$("#swatches").addEventListener("click", (ev) => { const c = ev.target.dataset.c; if (c) $(ev.shiftKey ? "#bAccent" : "#bPrimary").value = c; });
+
+// ---------------- print ----------------
+$("#btnPrint").onclick = () => run(async () => {
+  const ids = state.tickets.filter((t) => ticked.has(t.id) && !t.gone).map((t) => t.id);
+  if (!ids.length) return toast("Tick the tickets to print first");
+  const win = window.open("", "_blank"); // opened straight away so the browser doesn't block it
+  try { win.document.write("<p style='font:18px system-ui;padding:24px'>Checking today's prices in Syncro…</p>"); } catch { /* blocked: carry on in this tab */ }
+  try {
+    state = await api("/api/tickets/refresh", { ids });
+    await api("/api/tickets/printed", { ids });
+    state = await api("/api/tickets");
+  } catch (e) { win?.close(); throw e; }
+  const url = `/tickets/print?ids=${ids.join(",")}&size=${$("#size").value}&copies=${parseInt($("#copies").value, 10) || 1}`;
+  if (win) win.location = url; else location.href = url;
+  render();
+});
+$("#size").onchange = () => { try { localStorage.setItem("st.ticketSize", $("#size").value); } catch { /* private mode */ } };
+
+// ---------------- start ----------------
+(async () => {
+  await run(async () => { state = await api("/api/tickets"); });
+  $("#size").innerHTML = state.sizes.map((s) => `<option value="${s.key}">${esc(s.name)}</option>`).join("");
+  let saved = "a5";
+  try { saved = localStorage.getItem("st.ticketSize") || "a5"; } catch { /* private mode */ }
+  $("#size").value = saved;
+  render(); renderAddons(); renderBrand();
+  // First visit: take the colours from the logo so tickets are on-brand straight away.
+  if (!state.brand.primary) {
+    const first = () => { if (pickFromLogo(true)) saveBrand(); };
+    const img = $("#logo");
+    if (img.complete && img.naturalWidth) first(); else img.addEventListener("load", first, { once: true });
+    $("#brandCard").open = true;
+  }
+})();

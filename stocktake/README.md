@@ -35,6 +35,18 @@ Nothing is written to Syncro unless you tap a button, and every change is logged
 
 **Quick count** (Settings ☰): each scan of a known item adds 1 and saves on its own, with no tap. Handy for shelves of single items. It's off by default.
 
+### Price tickets
+
+Menu (☰) → **Make price tickets**. Branded shelf and window tickets in A4, A5, A6 and A7.
+
+- Everything prints on plain A4: one A4, two A5, four A6 or eight A7 per sheet, with dashed cut lines. Print at 100% with "background graphics" on.
+- Search for a product and it gets a ticket: headline and selling points cut from the Syncro description (or the Target description when Syncro's is thin), the Syncro retail price inc VAT, and the barcode so the ticket can be scanned at the till.
+- **Add-ons** (antivirus, set-up and data transfer, fitted screen protector...) are Syncro products, so the ticket always shows the till price. Each has "suggest for" words; a new ticket for a laptop or PC gets antivirus and set-up ticked for you. Change the list under "Add-ons you offer".
+- Prices are re-read from Syncro when you print. If a price changes later, the ticket shows **Price changed: print again**.
+- Branding: the logo is the one set in Syncro, and the two colours are picked from it the first time you open the page. Change them, the shop name and the wording under "Your branding".
+- With an AI key set, **Rewrite as selling points (AI)** turns a spec list into plain-English benefits. It only uses facts already in the product details; check it before saving.
+- Tickets never write to Syncro. A "was" price should only be one you really charged recently.
+
 ### Target baskets
 1. In Syncro, make a PO for **Target Components**, status **Open**, add the products, and type `BASKET` in **General Notes**.
 2. Within 5 minutes the notes change to `BASKET SENT` with Target's reference and any warnings (out of stock, price changed, items it couldn't match). You also get an email.

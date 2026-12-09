@@ -18,11 +18,12 @@ import { openDb, kvGet } from "./db.js";
 import { SyncroClient } from "./syncro.js";
 import { TargetClient } from "./target.js";
 import { barcodeProvider, readBoxPhoto } from "./lookup.js";
-import { duplicateCandidates, findTargetLocal, findTargetRemote, getProduct, loadFeedFile, searchProducts, snapshotTarget, syncProducts } from "./catalog.js";
+import { duplicateCandidates, findTargetLocal, findTargetRemote, getProduct, loadFeedFile, refreshProduct, searchProducts, snapshotTarget, syncProducts } from "./catalog.js";
 import * as st from "./stocktake.js";
 import { labelPage, LABEL_FORMATS, type LabelFormat } from "./labels.js";
 import { planBasket, pollBaskets, pollTracking, previewImport, importOrder, sendBasket } from "./basket.js";
 import { suggestRetail } from "./pricing.js";
+import * as tk from "./tickets.js";
 import { log } from "./log.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,6 +62,8 @@ app.get("/healthz", (c) => c.text("ok"));
 app.get("/", file(path.join(ROOT, "public/index.html"), "text/html; charset=utf-8"));
 app.get("/app.js", file(path.join(ROOT, "public/app.js"), "text/javascript; charset=utf-8"));
 app.get("/app.css", file(path.join(ROOT, "public/app.css"), "text/css; charset=utf-8"));
+app.get("/tickets", file(path.join(ROOT, "public/tickets.html"), "text/html; charset=utf-8"));
+app.get("/tickets.js", file(path.join(ROOT, "public/tickets.js"), "text/javascript; charset=utf-8"));
 app.get("/vendor/html5-qrcode.min.js", file(path.join(ROOT, "node_modules/html5-qrcode/html5-qrcode.min.js"), "text/javascript"));
 
 // ---------------- helpers ----------------
@@ -241,6 +244,80 @@ app.get("/labels", (c) => {
   if (!items.length) return c.text("No products with a barcode to print", 400);
   const fmt = (c.req.query("format") ?? "62x29") as LabelFormat;
   return c.html(labelPage(items, fmt in LABEL_FORMATS ? fmt : "62x29", { copies: Number(c.req.query("copies") ?? 1), skip: Number(c.req.query("skip") ?? 0) }));
+});
+
+// ---------------- price tickets ----------------
+const ticketState = () => ({
+  tickets: tk.listTickets(db),
+  brand: tk.getBrand(db),
+  addons: tk.getAddOns(db).map((a) => ({ ...a, price: getProduct(db, a.id)?.price_retail ?? null, missing: !getProduct(db, a.id) })),
+  sizes: Object.entries(tk.TICKET_SIZES).map(([key, v]) => ({ key, name: v.name })),
+  ai: Boolean(cfg.ai.apiKey),
+});
+app.get("/api/tickets", api(() => ticketState()));
+app.post("/api/tickets/add", api(async (c) => {
+  const id = Number((await body(c)).productId);
+  if (!tk.getTicket(db, id)) {
+    // Read the product fresh so the ticket starts from today's price and wording.
+    const live = syncro.configured ? await syncro.getProduct(id).catch(() => undefined) : undefined;
+    if (live) await refreshProduct(db, syncro, id).catch(() => undefined);
+    const p = getProduct(db, id);
+    if (!p) throw new Error("Product not found. Reload products from Syncro and try again.");
+    tk.saveTicket(db, id, {}, tk.draftTicket(db, p, live));
+  }
+  return ticketState();
+}));
+app.post("/api/tickets/save", api(async (c) => {
+  const b = await body(c);
+  tk.saveTicket(db, Number(b.productId), b.data ?? {});
+  return ticketState();
+}));
+app.post("/api/tickets/remove", api(async (c) => (tk.removeTicket(db, Number((await body(c)).productId)), ticketState())));
+app.post("/api/tickets/brand", api(async (c) => (tk.saveBrand(db, await body(c)), ticketState())));
+app.post("/api/tickets/addons", api(async (c) => (tk.saveAddOns(db, (await body(c)).addons), ticketState())));
+app.post("/api/tickets/refresh", api(async (c) => {
+  // Re-reads prices for the tickets and add-ons from Syncro before printing.
+  const ids = new Set<number>([...((await body(c)).ids ?? []).map(Number), ...tk.getAddOns(db).map((a) => a.id)]);
+  if (syncro.configured) for (const id of ids) if (id > 0) await refreshProduct(db, syncro, id).catch(() => undefined);
+  return ticketState();
+}));
+app.post("/api/tickets/ai", api(async (c) => {
+  const id = Number((await body(c)).productId);
+  const p = getProduct(db, id);
+  if (!p) throw new Error("Product not found");
+  const live: any = syncro.configured ? await syncro.getProduct(id).catch(() => undefined) : undefined;
+  const t = p.upc_raw ? findTargetLocal(db, p.upc_raw) : undefined;
+  const details = [`Name: ${p.name}`, `Description: ${p.description}`, `Category: ${p.product_category ?? ""}`, live?.condition ? `Condition: ${live.condition}` : "",
+    live?.long_description ? `More detail: ${String(live.long_description).replace(/<[^>]+>/g, " ")}` : "",
+    t ? `Supplier's description: ${t.description ?? ""} ${t.extendeddescription ?? ""}` : ""].filter(Boolean).join("\n");
+  return tk.aiPoints(cfg.ai, details);
+}));
+app.post("/api/tickets/printed", api(async (c) => (tk.markPrinted(db, ((await body(c)).ids ?? []).map(Number)), { ok: true })));
+app.get("/tickets/print", (c) => {
+  const ids = (c.req.query("ids") ?? "").split(",").map(Number).filter(Boolean);
+  const all = tk.listTickets(db);
+  const chosen = ids.map((id) => all.find((t) => t.id === id)).filter((t): t is tk.TicketView => Boolean(t && !t.gone));
+  if (!chosen.length) return c.text("No tickets to print", 400);
+  const size = (c.req.query("size") ?? "a5") as tk.TicketSize;
+  return c.html(tk.ticketPage(chosen, size in tk.TICKET_SIZES ? size : "a5", tk.getBrand(db), { copies: Number(c.req.query("copies") ?? 1) }));
+});
+// The shop logo, as set in Syncro (Admin > Account profile). Fetched once and kept in memory.
+let logoCache: { type: string; bytes: ArrayBuffer } | null = null;
+app.get("/tickets/logo", async (c) => {
+  try {
+    if (!logoCache) {
+      const settings = JSON.stringify(await syncro.request("GET", "/settings"));
+      const url = settings.match(/"account_logo_large":"(https?:[^"]+)"/)?.[1] ?? settings.match(/"account_logo_thumb":"(https?:[^"]+)"/)?.[1];
+      if (!url) return c.text("No logo set in Syncro", 404);
+      const r = await fetch(url);
+      if (!r.ok) return c.text("Logo not available", 404);
+      logoCache = { type: r.headers.get("content-type") ?? "image/png", bytes: await r.arrayBuffer() };
+    }
+    return c.body(logoCache.bytes, 200, { "Content-Type": logoCache.type, "Cache-Control": "max-age=3600" });
+  } catch (e) {
+    log.warn("tickets.logo", { error: (e as Error).message });
+    return c.text("Logo not available", 404);
+  }
 });
 
 // ---------------- review ----------------

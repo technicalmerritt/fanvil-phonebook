@@ -1,0 +1,84 @@
+import { describe, expect, it } from "vitest";
+import { openDb } from "../src/db.js";
+import { upsertProduct } from "../src/catalog.js";
+import * as tk from "../src/tickets.js";
+import { fakeProduct } from "./fake.js";
+
+function setup() {
+  const db = openDb(":memory:");
+  upsertProduct(db, fakeProduct(1, { name: "GS27IDPHA", product_category: "Monitors", upc_code: "5053118322194", price_retail: 134.99,
+    description: "piXL X-Series 27 Inch Full HD IPS Gaming Monitor with 200Hz Refresh Rate, 1920 x 1080 Resolution, 0.5ms Response Time, HDMI 2.0 & DisplayPort 1.4 " }));
+  upsertProduct(db, fakeProduct(2, { name: "LOGIX i5 Desktop PC", product_category: "Pre-built systems", price_retail: 649.99, description: "LOGIX Intel Core i5 desktop PC, 16GB RAM, 500GB SSD, Windows 11 Pro" }));
+  upsertProduct(db, fakeProduct(15213525, { name: "Malwarebytes Premium", price_retail: 35, maintain_stock: false }));
+  upsertProduct(db, fakeProduct(23875048, { name: "Labour - Half Hour", price_retail: 39, maintain_stock: false }));
+  return db;
+}
+
+describe("price tickets", () => {
+  it("cuts a spec line into a headline and points without adding anything", () => {
+    const r = tk.splitSpecs("piXL X-Series 27 Inch Full HD IPS Gaming Monitor with 200Hz Refresh Rate, 1920 x 1080 Resolution, 0.5ms Response Time, HDMI 2.0 & DisplayPort 1.4", "GS27IDPHA");
+    expect(r.headline).toBe("piXL X-Series 27 Inch Full HD IPS Gaming Monitor");
+    expect(r.bullets).toEqual(["200Hz Refresh Rate", "1920 x 1080 Resolution", "0.5ms Response Time", "HDMI 2.0", "DisplayPort 1.4"]);
+    expect(tk.splitSpecs("", "Thing").headline).toBe("Thing");
+  });
+
+  it("suggests antivirus and set-up for computers but not for a monitor", () => {
+    const db = setup();
+    const addons = tk.getAddOns(db);
+    expect(addons.map((a) => a.id)).toEqual([15213525, 23875048]); // only the seed add-ons that exist in Syncro
+    const draft = (id: number) => tk.draftTicket(db, db.prepare("SELECT * FROM products WHERE id = ?").get(id) as any);
+    expect(draft(2).addons).toEqual([15213525, 23875048]);
+    expect(draft(1).addons).toEqual([]);
+  });
+
+  it("takes prices from Syncro and notices when a printed ticket is out of date", () => {
+    const db = setup();
+    tk.saveTicket(db, 2, { was: 699.99, flag: "Offer" });
+    let t = tk.listTickets(db)[0]!;
+    expect(t.price).toBe(649.99);
+    expect(t.addons.map((a) => a.price)).toEqual([35, 39]);
+    expect(t.priceChanged).toBe(false);
+    tk.markPrinted(db, [2]);
+    upsertProduct(db, fakeProduct(2, { name: "LOGIX i5 Desktop PC", price_retail: 599.99 }));
+    upsertProduct(db, fakeProduct(15213525, { name: "Malwarebytes Premium", price_retail: 40 }));
+    t = tk.listTickets(db)[0]!;
+    expect(t.price).toBe(599.99);
+    expect(t.priceChanged).toBe(true);
+    expect(t.addons[0]!.price).toBe(40);
+    expect(t.data.headline).toContain("LOGIX"); // the wording is kept when Syncro changes
+  });
+
+  it("prints each size on A4 with the right number per sheet", () => {
+    const db = setup();
+    tk.saveTicket(db, 1, {});
+    tk.saveTicket(db, 2, { was: 699.99, flag: "Offer" });
+    const tickets = tk.listTickets(db);
+    const brand = tk.saveBrand(db, { primary: "#FFCC00", accent: "#003366", name: "Test <Shop>" });
+    const count = (html: string, re: RegExp) => (html.match(re) ?? []).length;
+    for (const [size, per] of [["a4", 1], ["a5", 2], ["a6", 4], ["a7", 8]] as const) {
+      const html = tk.ticketPage(tickets, size, brand, { copies: 5 }); // 10 tickets
+      expect(count(html, /class="cell"/g)).toBe(10);
+      expect(count(html, /class="sheet"/g)).toBe(Math.ceil(10 / per));
+      expect(html).toContain("size:A4 portrait");
+    }
+    const html = tk.ticketPage(tickets, "a5", brand);
+    expect(html).toContain("Test &lt;Shop&gt;");
+    expect(html).toContain("--p:#ffcc00;--pi:#000000;--price:#111111"); // dark text on, and a black price for, a light brand colour
+    expect(html).toContain("--tick:#003366;");
+    expect(html).toContain("--a:#003366;--ai:#ffffff");
+    expect(html).toContain("Save £50");
+    expect(html).toContain("+ £35");
+    expect(html).toContain("inc VAT");
+  });
+
+  it("ignores a was price that isn't higher, and bad input", () => {
+    const db = setup();
+    const d = tk.saveTicket(db, 1, { was: "abc" as any, bullets: ["  one  ", "", "two"], addons: [15213525, "x" as any] });
+    expect(d.was).toBeNull();
+    expect(d.bullets).toEqual(["one", "two"]);
+    expect(d.addons).toEqual([15213525]);
+    tk.saveTicket(db, 1, { was: 99 });
+    expect(tk.ticketPage(tk.listTickets(db), "a6", tk.getBrand(db))).not.toContain("Was <s>");
+    expect(tk.saveAddOns(db, [{ id: 2, label: " Desk PC ", pitch: "", for: "x" }, { id: "no", label: "bad" }])).toEqual([{ id: 2, label: "Desk PC", pitch: "", for: "x" }]);
+  });
+});

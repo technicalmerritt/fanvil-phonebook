@@ -65,3 +65,5 @@ label.row input[type=checkbox] { width: auto; }
 pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; background: var(--hi); padding: 8px; border-radius: 8px; max-height: 260px; overflow: auto; }
 details summary { cursor: pointer; color: var(--muted); margin-top: 8px; }
 #unscanned, #counted, #changes { max-height: 55vh; overflow: auto; }
+a.btn { display: inline-block; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); text-decoration: none; color: var(--text); }
+a.btn.primary { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }

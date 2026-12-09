@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1d3557">
+  <title>Price tickets</title>
+  <link rel="stylesheet" href="/app.css">
+  <style>
+    .tk { align-items: flex-start !important; flex-wrap: wrap; }
+    .tk .edit { flex-basis: 100%; }
+    .sw { display: inline-block; width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
+    input[type=color] { width: 64px; height: 44px; padding: 2px; }
+    .printbar { position: sticky; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: 10px 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .printbar select, .printbar input { width: auto; }
+    .printbar label { flex: none; flex-wrap: nowrap; }
+    .printbar button { min-height: 0; padding: 10px 14px; font-size: 17px; }
+    .hit { cursor: pointer; }
+    #toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: #111; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 9; }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="title" href="/" style="color:#fff;text-decoration:none;font-weight:700">‹ Stock take</a>
+    <span class="spacer"></span>
+    <span>Price tickets</span>
+  </header>
+  <main>
+    <div class="card">
+      <h2>1. Add products</h2>
+      <input id="q" placeholder="Search Syncro: name, part code or barcode" autocapitalize="off" spellcheck="false">
+      <ul id="hits" class="list"></ul>
+    </div>
+
+    <div class="card">
+      <h2>2. Your tickets (<span id="count">0</span>)</h2>
+      <p class="muted small">Prices and the barcode come from Syncro each time you print. Tap <b>Edit</b> to change the wording or the add-ons. Nothing here changes Syncro.</p>
+      <label class="row small"><input type="checkbox" id="tickAll" style="width:auto"> Tick / untick all</label>
+      <ul id="tickets" class="list checks"></ul>
+    </div>
+
+    <details class="card" id="addonCard">
+      <summary><b>Add-ons you offer</b> <span class="muted small">(antivirus, set-up, screen protectors…)</span></summary>
+      <p class="muted small">Each add-on is a product in Syncro, so the ticket always shows the till price. "Suggest for" is a list of words: when a product's name or category has one of them, the add-on is ticked for you on new tickets.</p>
+      <ul id="addons" class="list"></ul>
+      <input id="aq" placeholder="Add another: search Syncro" autocapitalize="off" spellcheck="false">
+      <ul id="ahits" class="list"></ul>
+    </details>
+
+    <details class="card" id="brandCard">
+      <summary><b>Your branding</b> <span class="muted small">(logo, colours, wording)</span></summary>
+      <p class="muted small">The logo is the one set in Syncro.</p>
+      <div class="row"><img id="logo" src="/tickets/logo" alt="" style="max-height:60px;max-width:200px;background:#fff;border-radius:8px;padding:4px"><span id="noLogo" class="muted small" hidden>No logo found in Syncro (Admin, Account profile).</span></div>
+      <label class="row"><input type="checkbox" id="bLogo" style="width:auto"> Show the logo on tickets</label>
+      <div class="row">
+        <label>Main colour <input type="color" id="bPrimary"></label>
+        <label>Highlight colour <input type="color" id="bAccent"></label>
+        <button id="btnFromLogo">Pick colours from my logo</button>
+      </div>
+      <div id="swatches" class="row"></div>
+      <label>Shop name <input id="bName" maxlength="40"></label>
+      <label>Line under the name <input id="bTagline" maxlength="80"></label>
+      <label>Promise at the bottom of every ticket <input id="bPromise" maxlength="90"></label>
+      <label>Phone / website line <input id="bContact" maxlength="80" placeholder="e.g. 01234 567890 · yourshop.co.uk"></label>
+      <button id="btnSaveBrand" class="primary">Save branding</button>
+    </details>
+  </main>
+
+  <div class="printbar">
+    <label class="row" style="margin:0">Size <select id="size"></select></label>
+    <label class="row" style="margin:0">Copies <input id="copies" type="number" min="1" max="50" value="1" style="width:70px"></label>
+    <span class="spacer"></span>
+    <button id="btnPrint" class="primary big">Preview and print</button>
+  </div>
+  <div id="toast" hidden></div>
+  <script src="/tickets.js" defer></script>
+</body>
+</html>

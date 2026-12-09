@@ -115,6 +115,8 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE sessions ADD COLUMN areas TEXT NOT NULL DEFAULT '[]';`,
   // Supplier typed in for products added under "Other" (suppliers with no button / no Syncro vendor yet).
   `CREATE TABLE other_suppliers (product_id INTEGER PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL);`,
+  // Shop price tickets: the wording and add-ons chosen for a product, and the price it was last printed at.
+  `CREATE TABLE tickets (product_id INTEGER PRIMARY KEY, data TEXT NOT NULL, printed_price REAL, printed_at TEXT, updated_at TEXT NOT NULL);`,
 ];
 
 export function openDb(file: string): DB {
