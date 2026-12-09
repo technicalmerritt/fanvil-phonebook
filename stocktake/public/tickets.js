@@ -54,7 +54,7 @@ function editor(t) {
   const custom = d.flag && !FLAGS.includes(d.flag);
   return `<div class="edit">
     <label>Headline <input class="eHead" maxlength="90" value="${esc(d.headline)}"></label>
-    <label>Selling points, one per line. Add a colon for a smaller line underneath, e.g. <b>16GB: Memory</b>. The text grows to fill the ticket; if there are too many to fit at a readable size, the last ones are left off.
+    <label>Selling points, one per line. Add a colon for a smaller line underneath, e.g. <b>16GB: Memory</b>. Put the most important first. A4, A5 and A6 show up to 8, 6 and 6; A7 shows 4. The print page warns you if one doesn't fit.
       <textarea class="eBullets" rows="6">${esc(d.bullets.join("\n"))}</textarea></label>
     ${state.ai ? `<button class="btnAi small">Rewrite as selling points (AI)</button>` : ""}
     <div class="row">

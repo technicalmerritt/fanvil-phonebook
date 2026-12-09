@@ -90,7 +90,7 @@ describe("price tickets", () => {
     // every text size except the big price and the block that scales to fit has the 12pt (or larger) floor
     const sizes = [...html.matchAll(/font-size:([^;}]+)/g)].map((m) => m[1]!);
     const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^(\.\d+em|7pt|1[67]px)$/.test(s));
-    expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*30)", "calc(var(--u)*27)"]);
+    expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*30)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
   });
 
   it("ignores a was price that isn't higher, and bad input", () => {

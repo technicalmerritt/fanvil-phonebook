@@ -20,8 +20,8 @@ import type { SyncroProduct } from "./syncro.js";
 export const TICKET_SIZES = {
   a4: { name: "A4 (1 per sheet)", w: 210, h: 297, cols: 1, rows: 1, k: 1, bullets: 8, addons: 3, layout: "tall" },
   a5: { name: "A5 (2 per sheet)", w: 210, h: 148.5, cols: 1, rows: 2, k: 0.74, bullets: 6, addons: 3, layout: "wide" },
-  a6: { name: "A6 (4 per sheet)", w: 105, h: 148.5, cols: 2, rows: 2, k: 0.5, bullets: 4, addons: 2, layout: "tall" },
-  a7: { name: "A7 (8 per sheet)", w: 105, h: 74.25, cols: 2, rows: 4, k: 0.36, bullets: 2, addons: 1, layout: "wide" },
+  a6: { name: "A6 (4 per sheet)", w: 105, h: 148.5, cols: 2, rows: 2, k: 0.5, bullets: 6, addons: 2, layout: "tall" },
+  a7: { name: "A7 (8 per sheet)", w: 105, h: 74.25, cols: 2, rows: 4, k: 0.36, bullets: 4, addons: 1, layout: "wide" },
 } as const;
 export type TicketSize = keyof typeof TICKET_SIZES;
 
@@ -364,18 +364,28 @@ function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: Ticket
 }
 
 /**
- * Grows the name and selling points until they fill the space left on each ticket. If they don't fit even
- * at the smallest allowed size (12pt), the last points are dropped rather than printing anything smaller.
+ * Grows the name and selling points until they fill the space left on each ticket.
+ * The facts come first. When they don't all fit at the smallest allowed size (12pt), the ticket gives up
+ * other things in this order before it drops a single fact: the smaller line moves up beside its fact,
+ * then some of the price size, the add-on heading and the tagline go, then the promise line, then the
+ * smaller lines. The print page says so if a fact still had to be left off.
  */
 const FIT_SCRIPT = `
-function fitTickets(){document.querySelectorAll(".mid").forEach(function(m){
-  var f=m.querySelector(".fit"),cs=getComputedStyle(m),H=m.clientHeight-parseFloat(cs.paddingTop)-parseFloat(cs.paddingBottom);
-  function ok(s){f.style.setProperty("--f",s);if(f.offsetHeight>H||f.scrollWidth>f.clientWidth+1)return false;
+function fitTickets(){var cut=[];document.querySelectorAll(".t").forEach(function(t){
+  var m=t.querySelector(".mid"),f=t.querySelector(".fit");
+  function ok(s){f.style.setProperty("--f",s);var cs=getComputedStyle(m),H=m.clientHeight-parseFloat(cs.paddingTop)-parseFloat(cs.paddingBottom);
+    if(f.offsetHeight>H||f.scrollWidth>f.clientWidth+1)return false;
     var els=f.querySelectorAll("li,h1");for(var i=0;i<els.length;i++)if(els[i].scrollWidth>els[i].clientWidth+1)return false;return true}
-  var min=.55;
-  while(!ok(min)){var li=f.querySelectorAll("li");if(!li.length)break;li[li.length-1].remove()}
+  var min=.55,steps=["tight","tighter","tightest","bare"],n=0;
+  t.classList.remove("tight","tighter","tightest","bare");
+  while(!ok(min)&&n<steps.length)t.classList.add(steps[n++]);
+  var dropped=Number(t.dataset.dropped||0);
+  while(!ok(min)){var li=f.querySelectorAll("li");if(!li.length)break;li[li.length-1].remove();dropped++}
+  t.dataset.dropped=dropped;
+  if(dropped)cut.push(t.querySelector("h1").textContent+" ("+dropped+" left off)");
   var lo=min,hi=3.4;for(var i=0;i<14;i++){var mid=(lo+hi)/2;ok(mid)?lo=mid:hi=mid}
-  f.style.setProperty("--f",lo)})}
+  f.style.setProperty("--f",lo)});
+  var w=document.getElementById("cut");if(w){w.hidden=!cut.length;w.textContent=cut.length?"Not every point fits at a readable size on: "+cut.filter(function(c,i){return cut.indexOf(c)===i}).join("; ")+". Use a bigger ticket or shorten the points.":""}}
 addEventListener("load",fitTickets);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitTickets);`;
 
 export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand, opts: { copies?: number; style?: TicketStyle } = {}): string {
@@ -443,9 +453,18 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .a7 .bc{width:26mm}.a7 .bc svg{height:4.5mm}
     .a7 .hd{padding:calc(var(--u)*2.5) calc(var(--u)*4)}.a7 .logo{height:7mm}
     .a7 .mid{padding:calc(var(--u)*3) calc(var(--u)*4)}.a7 .pr{padding:calc(var(--u)*2) calc(var(--u)*4)}
-    .a7 .specs{grid-template-columns:1fr;gap:1em;margin-top:2.2em}
+    .a7 .specs{gap:.8em 1.2em;margin-top:1.8em}
     .a7 .ex{margin:0 calc(var(--u)*3) calc(var(--u)*2);padding:calc(var(--u)*1.2) calc(var(--u)*3)}
     .a7 .now{font-size:calc(var(--u)*27)}
+    /* making room for the facts, a step at a time (see FIT_SCRIPT) */
+    .tight .specs li{flex-direction:row;flex-wrap:wrap;column-gap:.9em;align-items:baseline}.tight .specs span{margin-top:0}.tight .specs{gap:1em 1.6em;margin-top:2em}
+    .bare .specs span{display:none}
+    .tighter.tall .now{font-size:calc(var(--u)*19)}.tighter .ex h2,.tighter .bn i{display:none}
+    .tighter .pr{padding-top:calc(var(--u)*2);padding-bottom:calc(var(--u)*2)}.tighter .mid{padding-top:calc(var(--u)*2.5);padding-bottom:calc(var(--u)*2.5)}
+    .tighter .ex{padding-top:calc(var(--u)*1.2);padding-bottom:calc(var(--u)*1.2);margin-bottom:calc(var(--u)*2)}
+    .tightest .promise{display:none}.tightest .ft{justify-content:flex-end;padding-top:calc(var(--u)*1.2);padding-bottom:calc(var(--u)*1.2)}
+    .tightest .specs{gap:.5em 1.4em;margin-top:1.4em}.tightest h1{font-size:max(14pt,7.4em)}
+    #cut{display:block;margin-top:8px;color:#a00000;font-weight:700}#cut[hidden]{display:none}
     /* Colour block: main colour behind the name and points */
     .block .hd,.block .mid{background:var(--p);color:var(--pi)}
     .block .hd{padding-bottom:calc(var(--u)*1)}.block.wide .hd{padding-bottom:calc(var(--u)*3)}
@@ -464,5 +483,5 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Price tickets</title>
   <style>${css}</style></head><body>
   <div class="noprint">${esc(f.name)} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page"), with background graphics on${per > 1 ? ", then cut along the dashed lines" : ""}.
-  <button onclick="print()">Print</button></div>${sheets.join("")}<script>${FIT_SCRIPT}</script></body></html>`;
+  <button onclick="print()">Print</button><span id="cut" hidden></span></div>${sheets.join("")}<script>${FIT_SCRIPT}</script></body></html>`;
 }
