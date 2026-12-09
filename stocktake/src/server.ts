@@ -99,7 +99,7 @@ app.get(
       session: s ?? null,
       totals,
       recent,
-      suppliers: cfg.syncro.suppliers.map(({ key, name }) => ({ key, name })),
+      suppliers: cfg.syncro.suppliers.map(({ key, name, vendorId }) => ({ key, name, vendorId })),
       features: {
         syncro: syncro.configured,
         target: target.configured,
@@ -233,6 +233,11 @@ app.get("/labels", (c) => {
 
 // ---------------- review ----------------
 app.get("/api/review", api(() => st.review(db, sessionId())));
+app.post("/api/prices/preview", api(async (c) => st.parsePriceTable(db, cfg, String((await body(c)).text ?? ""))));
+app.post("/api/prices/apply", api(async (c) => {
+  const rows = ((await body(c)).rows ?? []) as { id: unknown; cost: unknown; retail: unknown }[];
+  return st.applyPrices(deps, st.openSession(db)?.id ?? null, rows.map((r) => ({ id: Number(r.id), cost: n(r.cost), retail: n(r.retail) })));
+}));
 app.post("/api/zero", api(async (c) => st.zeroProducts(deps, sessionId(), ((await body(c)).ids ?? []).map(Number))));
 
 // ---------------- sync ----------------

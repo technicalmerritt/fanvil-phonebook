@@ -178,3 +178,41 @@ describe("same part from another supplier", () => {
   });
 });
 
+
+describe("price later", () => {
+  it("adds a product with no price, lists it, reads a pasted table, saves and undoes", async () => {
+    const s = st.startSession(db);
+    const r = await st.createProduct(deps, { sessionId: s.id, barcode: "5050000000023", name: "iPhone 8 Plus LCD Screen - White (RB)", supplier: "replacebase", cost: null as any, retail: null as any, qty: 2 });
+    expect(r.warnings.join(" ")).toMatch(/No price yet/);
+    expect(syncro.data.get(r.product.id)!.price_retail).toBe(0);
+    const list = st.review(db, s.id).unpriced;
+    expect(list.map((p) => p.id)).toEqual([r.product.id]);
+
+    // What Claude in Chrome sends back: a markdown table, cost filled, retail blank.
+    const pasted = `Here you go:\n| ID | Name | Barcode | Supplier | Cost ex VAT | Retail inc VAT |\n|---|---|---|---|---|---|\n| ${r.product.id} | iPhone 8 Plus LCD Screen - White (RB) | 5050000000023 | Replacebase | £12.50 |  |\n| 999999 | Unknown | 1 | x | 3.00 | |`;
+    const prev = st.parsePriceTable(db, cfg, pasted);
+    expect(prev.rows).toHaveLength(1);
+    expect(prev.rows[0]).toMatchObject({ id: r.product.id, cost: 12.5, retailSuggested: true });
+    expect(prev.rows[0].retail).toBe(28.99); // 12.50 x 1.9 x 1.2 = 28.50 -> 28.99
+    expect(prev.problems.join(" ")).toMatch(/999999/);
+
+    const res = await st.applyPrices(deps, s.id, prev.rows);
+    expect(res.ok).toEqual([r.product.id]);
+    expect(syncro.data.get(r.product.id)).toMatchObject({ price_cost: 12.5, price_retail: 28.99 });
+    expect(st.review(db, s.id).unpriced).toEqual([]);
+
+    const ch = db.prepare("SELECT id FROM changes WHERE kind = 'price'").get() as { id: number };
+    await st.undoChange(deps, ch.id);
+    expect(syncro.data.get(r.product.id)).toMatchObject({ price_cost: 0, price_retail: 0 });
+  });
+  it("reads tab-separated text without a header: one price is cost, two are cost then retail", () => {
+    const one = st.parsePriceTable(db, cfg, "2\tPrevo cable\t5053118095531\t4.10");
+    expect(one.rows[0]).toMatchObject({ id: 2, cost: 4.1 });
+    const two = st.parsePriceTable(db, cfg, "2\tPrevo cable\t5053118095531\t4.10\t12.99");
+    expect(two.rows[0]).toMatchObject({ id: 2, cost: 4.1, retail: 12.99, retailSuggested: false });
+  });
+  it("suggests retail from cost when no retail is typed at add time", async () => {
+    const r = await st.createProduct(deps, { sessionId: null, barcode: "5050000000030", name: "Battery", supplier: "other", cost: 5, retail: null as any, qty: 1 });
+    expect(syncro.data.get(r.product.id)!.price_retail).toBe(13.99); // 5.00 is in the up-to-10 tier: 5 x 2.2 x 1.2 = 13.20 -> 13.99
+  });
+});

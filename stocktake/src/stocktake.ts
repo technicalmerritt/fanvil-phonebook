@@ -361,7 +361,10 @@ export function vendorIdFor(cfg: Config, s: Supplier): number | null {
 export async function createProduct(d: Deps, inp: CreateInput): Promise<SaveResult> {
   const name = inp.name.trim();
   if (!name) throw new Error("Give the product a name");
-  if (inp.retail == null || !(inp.retail >= 0)) throw new Error("Enter a retail price (inc VAT)");
+  if (inp.retail != null && !(inp.retail >= 0)) throw new Error("Retail price must be a number");
+  if (inp.cost != null && !(inp.cost >= 0)) throw new Error("Cost must be a number");
+  // No price yet is fine: it goes on the review screen's "Needs a price" list, to price in one go later.
+  const retail = inp.retail ?? (inp.cost ? suggestRetail(inp.cost, d.cfg.pricing) : null);
   if (inp.barcode && findByBarcode(d.db, inp.barcode).some((p) => !p.disabled)) {
     throw new Error("That barcode is already on a Syncro product. Scan it again to count it.");
   }
@@ -372,7 +375,7 @@ export async function createProduct(d: Deps, inp: CreateInput): Promise<SaveResu
     description: (inp.description?.trim() || name).slice(0, 1000),
     upc_code: inp.barcode?.trim() ?? "",
     price_cost: inp.cost != null ? Math.round(inp.cost * 100) / 100 : 0,
-    price_retail: Math.round(inp.retail * 100) / 100,
+    price_retail: retail != null ? Math.round(retail * 100) / 100 : 0,
     maintain_stock: true,
     taxable: true, // shop's normal (default) VAT rate, same as the feed's products
     serialized: Boolean(inp.serialized),
@@ -385,6 +388,7 @@ export async function createProduct(d: Deps, inp: CreateInput): Promise<SaveResu
   const created = await d.syncro.createProduct(fields);
   upsertProduct(d.db, created);
   const warnings: string[] = [];
+  if (retail == null) warnings.push("No price yet. It's on the Review screen under \"Needs a price\": don't sell it until it's priced.");
   if (!vendorId && inp.supplier !== "other") warnings.push(`${supplierName} has no Syncro vendor id in SUPPLIERS, so the vendor was left blank.`);
   const changeIds = [logChange(d.db, { session_id: inp.sessionId, product_id: created.id, kind: "create", new_value: fields })];
 
@@ -530,6 +534,12 @@ export async function undoChange(d: Deps, changeId: number): Promise<string> {
       msg = "Product re-enabled with its barcode";
       break;
     }
+    case "price": {
+      const old = parse(c.old_value) as { cost: number | null; retail: number | null };
+      upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { price_cost: old.cost ?? 0, price_retail: old.retail ?? 0 }));
+      msg = "Prices put back";
+      break;
+    }
     case "create":
       // Products with history can't be deleted safely; disable it instead.
       upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { disabled: true }));
@@ -573,6 +583,7 @@ export function review(db: DB, sessionId: number) {
     )
     .all(sessionId);
   return {
+    unpriced: unpriced(db, sessionId),
     counted: counted.filter((c) => !c.created_new),
     created: counted.filter((c) => c.created_new),
     unscanned,
@@ -594,6 +605,126 @@ export async function zeroProducts(d: Deps, sessionId: number, ids: number[]) {
       ok.push(id);
     } catch (e) {
       failed.push({ id, error: (e as Error).message });
+    }
+  }
+  return { ok, failed };
+}
+
+// ---------------- pricing afterwards ----------------
+
+/** Products counted or added in this stock take that have no cost or no retail price in Syncro. */
+export function unpriced(db: DB, sessionId: number) {
+  const rows = db
+    .prepare(
+      `SELECT p.id, p.name, p.description, p.upc_raw, p.price_cost, p.price_retail, p.vendor_ids, c.created_new
+       FROM counts c JOIN products p ON p.id = c.product_id
+       WHERE c.session_id = ? AND p.disabled = 0
+         AND (p.price_cost IS NULL OR p.price_cost <= 0 OR p.price_retail IS NULL OR p.price_retail <= 0)
+       ORDER BY c.updated_at`,
+    )
+    .all(sessionId) as { id: number; name: string; description: string; upc_raw: string; price_cost: number | null; price_retail: number | null; vendor_ids: string; created_new: number }[];
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    barcode: r.upc_raw.trim(),
+    cost: r.price_cost && r.price_cost > 0 ? r.price_cost : null,
+    retail: r.price_retail && r.price_retail > 0 ? r.price_retail : null,
+    vendor_ids: JSON.parse(r.vendor_ids || "[]") as number[],
+    created_new: Boolean(r.created_new),
+  }));
+}
+
+export interface PriceRow { id: number; name: string; oldCost: number | null; oldRetail: number | null; cost: number | null; retail: number | null; retailSuggested: boolean }
+
+const MONEY = /^£?\s*(\d{1,6}(?:\.\d{1,2})?)$/;
+const splitCells = (line: string): string[] => {
+  if (line.includes("\t")) return line.split("\t").map((c) => c.trim());
+  if (line.includes("|")) return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  return line.split(",").map((c) => c.trim());
+};
+
+/**
+ * Reads a pasted table (from the Chrome side panel, a spreadsheet or typed by hand).
+ * Each line needs the product's ID from the copied list, and a cost and/or retail price.
+ * Columns are found from a header line ("Cost", "Retail"); without one, one price = cost, two = cost then retail.
+ */
+export function parsePriceTable(db: DB, cfg: Config, text: string): { rows: PriceRow[]; problems: string[] } {
+  const rows: PriceRow[] = [];
+  const problems: string[] = [];
+  let costCol = -1;
+  let retailCol = -1;
+  let idCol = -1;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /^[|\s:-]+$/.test(line)) continue; // blank or markdown separator
+    const cells = splitCells(line);
+    const lower = cells.map((c) => c.toLowerCase());
+    if (lower.some((c) => /\bcost\b/.test(c) || /\bretail\b/.test(c) || c === "id")) {
+      costCol = lower.findIndex((c) => /\bcost\b/.test(c));
+      retailCol = lower.findIndex((c) => /\bretail\b|\bsell\b/.test(c));
+      idCol = lower.findIndex((c) => c === "id" || c === "#");
+      continue;
+    }
+    const idIdx = idCol >= 0 ? idCol : cells.findIndex((c) => /^#?\d{1,9}$/.test(c) && getProduct(db, Number(c.replace("#", ""))));
+    const id = idIdx >= 0 ? Number(cells[idIdx]?.replace("#", "")) : NaN;
+    const p = Number.isFinite(id) ? getProduct(db, id) : undefined;
+    if (!p) {
+      if (/\d/.test(line)) problems.push(`Couldn't match a product ID in: ${line.slice(0, 80)}`);
+      continue;
+    }
+    const money = (i: number) => {
+      const m = i >= 0 ? MONEY.exec(cells[i] ?? "") : null;
+      return m ? Number(m[1]) : null;
+    };
+    let cost: number | null = null;
+    let retail: number | null = null;
+    if (costCol >= 0 || retailCol >= 0) {
+      cost = money(costCol);
+      retail = money(retailCol);
+    } else {
+      const found = cells.map((_, i) => i).filter((i) => i !== idIdx && cells[i] !== p.upc_raw.trim() && MONEY.test(cells[i]) && !/^\d{7,}$/.test(cells[i]));
+      cost = found.length ? money(found[0]) : null;
+      retail = found.length > 1 ? money(found[1]) : null;
+    }
+    if (cost == null && retail == null) {
+      problems.push(`No price found for ${p.name}`);
+      continue;
+    }
+    const oldCost = p.price_cost && p.price_cost > 0 ? p.price_cost : null;
+    const oldRetail = p.price_retail && p.price_retail > 0 ? p.price_retail : null;
+    let retailSuggested = false;
+    if (retail == null && !oldRetail && cost != null) {
+      retail = suggestRetail(cost, cfg.pricing);
+      retailSuggested = retail != null;
+    }
+    rows.push({ id: p.id, name: p.name, oldCost, oldRetail, cost: cost ?? oldCost, retail: retail ?? oldRetail, retailSuggested });
+  }
+  return { rows, problems };
+}
+
+/** Writes the checked prices to Syncro. Each product is one undoable change. */
+export async function applyPrices(d: Deps, sessionId: number | null, rows: { id: number; cost: number | null; retail: number | null }[]) {
+  const ok: number[] = [];
+  const failed: { id: number; error: string }[] = [];
+  for (const r of rows) {
+    try {
+      const p = await refreshProduct(d.db, d.syncro, r.id);
+      const fields: Record<string, number> = {};
+      if (r.cost != null && r.cost >= 0) fields.price_cost = Math.round(r.cost * 100) / 100;
+      if (r.retail != null && r.retail >= 0) fields.price_retail = Math.round(r.retail * 100) / 100;
+      if (!Object.keys(fields).length) continue;
+      upsertProduct(d.db, await d.syncro.updateProduct(r.id, fields));
+      logChange(d.db, {
+        session_id: sessionId,
+        product_id: r.id,
+        kind: "price",
+        old_value: { cost: p.price_cost, retail: p.price_retail },
+        new_value: { cost: fields.price_cost ?? p.price_cost, retail: fields.price_retail ?? p.price_retail },
+      });
+      ok.push(r.id);
+    } catch (e) {
+      failed.push({ id: r.id, error: (e as Error).message });
     }
   }
   return { ok, failed };

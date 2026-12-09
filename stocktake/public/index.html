@@ -56,6 +56,23 @@
         <ul id="unscanned" class="list checks"></ul>
         <button id="btnZero" class="danger">Set ticked items to 0</button>
       </div>
+      <div class="card" id="priceCard" hidden>
+        <h3>Needs a price (<span id="unpricedCount">0</span>)</h3>
+        <p class="muted small">Counted or added without a cost or retail price. Don't sell these until they're priced.</p>
+        <ul id="unpriced" class="list"></ul>
+        <div class="row"><button id="btnCopyPrices" class="primary">Copy list for Claude in Chrome</button></div>
+        <details id="priceHelp"><summary>How to price them all in one go</summary>
+          <ol class="small">
+            <li>Tap <b>Copy list</b>.</li>
+            <li>On the PC, log in to the supplier's website, open the Claude side panel and paste. It looks up your cost for each one.</li>
+            <li>Copy Claude's table, paste it in the box below and tap <b>Check</b>.</li>
+            <li>Check the prices and tap <b>Save prices to Syncro</b>. Each one can be undone.</li>
+          </ol>
+        </details>
+        <label>Paste prices here<textarea id="pricePaste" rows="5" placeholder="ID | Name | Barcode | Supplier | Cost ex VAT | Retail inc VAT"></textarea></label>
+        <div class="row"><button id="btnCheckPrices">Check</button></div>
+        <div id="pricePreview"></div>
+      </div>
       <div class="card"><h3>Counted (<span id="countedCount">0</span>)</h3><ul id="counted" class="list"></ul></div>
       <div class="card"><h3>Added new (<span id="createdCount">0</span>)</h3><ul id="created" class="list"></ul></div>
       <div class="card"><h3>Changes made</h3><p class="muted small">Every change to Syncro. Undo puts the old value back.</p><ul id="changes" class="list"></ul></div>

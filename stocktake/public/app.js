@@ -283,6 +283,7 @@ function renderNew(r, opts = {}) {
       <label style="flex:1">Cost ex VAT<input id="nCost" type="number" step="0.01" inputmode="decimal" value="${f.cost ?? ""}"></label>
       <label style="flex:1">Retail inc VAT<input id="nRetail" type="number" step="0.01" inputmode="decimal" value="${f.retail ?? ""}"></label>
     </div>
+    <div class="muted small">Don't know the cost? Leave both blank and keep scanning. You can price everything in one go from Review.</div>
     <div class="muted small" id="suggest">${f.source === "target" && f.retail ? "Retail suggested from Target cost: change it if you like." : ""}</div>
     <details><summary>More</summary>
       <label class="row"><input type="checkbox" id="nSerial"> Has serial numbers (laptops etc.)</label>
@@ -474,13 +475,67 @@ async function loadReview() {
     $("#counted").innerHTML = r.counted.map((c) => `<li><span class="grow name">${esc(title(c))}</span><span class="muted small">was ${c.qty_before}</span><span class="qty">${c.counted}</span></li>`).join("");
     $("#createdCount").textContent = r.created.length;
     $("#created").innerHTML = r.created.map((c) => `<li><span class="grow name">${esc(title(c))}</span><span class="qty">${c.counted}</span></li>`).join("");
-    const label = { alias: "Extra barcode", quantity: "Quantity", create: "Created", upc: "Barcode", location: "Shelf", disable: "Switched off", serial: "Serial added" };
+    renderUnpriced(r.unpriced || []);
+    const label = { price: "Prices", alias: "Extra barcode", quantity: "Quantity", create: "Created", upc: "Barcode", location: "Shelf", disable: "Switched off", serial: "Serial added" };
     $("#changes").innerHTML = r.changes.map((c) => `<li><span class="grow small"><b>${esc(label[c.kind] || c.kind)}</b> ${esc(c.name || `#${c.product_id}`)}<br>
-      <span class="muted">${new Date(c.at).toLocaleString("en-GB")}${c.kind === "quantity" ? ` · ${esc(c.old_value)} → ${esc(c.new_value)}` : ""}</span></span>
+      <span class="muted">${new Date(c.at).toLocaleString("en-GB")}${c.kind === "quantity" ? ` · ${esc(c.old_value)} → ${esc(c.new_value)}` : c.kind === "price" ? ` · ${priceChange(c)}` : ""}</span></span>
       ${c.undone_at ? '<span class="muted small">undone</span>' : c.kind !== "serial" ? `<button data-undo="${c.id}">Undo</button>` : ""}</li>`).join("") || '<li class="muted">No changes yet</li>';
     $("#changes").querySelectorAll("[data-undo]").forEach((b) => (b.onclick = async () => { if (confirm("Undo this change?")) { await doUndo(Number(b.dataset.undo)); loadReview(); } }));
   } catch (e) { toast(e.message); }
 }
+// ---------------- needs a price ----------------
+let unpricedList = [];
+const supplierOf = (ids) => (state.suppliers || []).find((x) => x.vendorId && ids.includes(x.vendorId))?.name || "";
+function priceChange(c) {
+  try {
+    const o = JSON.parse(c.old_value || "{}"), w = JSON.parse(c.new_value || "{}");
+    return `cost ${money(o.cost) || "–"} → ${money(w.cost) || "–"}, retail ${money(o.retail) || "–"} → ${money(w.retail) || "–"}`;
+  } catch { return ""; }
+}
+function renderUnpriced(list) {
+  unpricedList = list;
+  $("#priceCard").hidden = !list.length && !$("#pricePreview").innerHTML;
+  $("#unpricedCount").textContent = list.length;
+  $("#unpriced").innerHTML = list.map((p) => `<li><span class="grow name">${esc(title(p))}<br><span class="muted small">#${p.id} · ${esc(p.barcode || "no barcode")}${supplierOf(p.vendor_ids) ? ` · ${esc(supplierOf(p.vendor_ids))}` : ""}</span></span>
+    <span class="small">${p.cost == null ? '<span class="err">no cost</span>' : money(p.cost)}<br>${p.retail == null ? '<span class="err">no retail</span>' : money(p.retail)}</span></li>`).join("");
+}
+$("#btnCopyPrices").onclick = async () => {
+  const cell = (v) => String(v ?? "").replace(/[|\t\n]+/g, " ").trim();
+  const lines = [
+    "For each item below, find my trade cost price ex VAT on the supplier's website (from my order history if you can, otherwise the price I see when logged in). Match by barcode first, then by name.",
+    "Reply with ONLY this table, same columns and the ID column unchanged, with the Cost ex VAT column filled in. Leave Retail inc VAT blank unless I've told you a price. If you can't find an item, leave its cost blank.",
+    "",
+    "ID | Name | Barcode | Supplier | Cost ex VAT | Retail inc VAT",
+    ...unpricedList.map((p) => [p.id, cell(title(p)), cell(p.barcode), cell(supplierOf(p.vendor_ids)), p.cost ?? "", p.retail ?? ""].join(" | ")),
+  ];
+  const text = lines.join("\n");
+  try { await navigator.clipboard.writeText(text); toast(`Copied ${unpricedList.length} item(s)`); }
+  catch { $("#pricePaste").value = text; toast("Couldn't copy automatically: the list is in the box, select it and copy"); }
+};
+let pendingPrices = [];
+$("#btnCheckPrices").onclick = async () => {
+  const text = $("#pricePaste").value.trim();
+  if (!text) return toast("Paste the prices first");
+  try {
+    const r = await api("/api/prices/preview", { text });
+    pendingPrices = r.rows;
+    $("#pricePreview").innerHTML = (r.rows.length ? `<ul class="list small">${r.rows.map((x) => `<li><span class="grow">${esc(x.name)}<br><span class="muted">cost ${money(x.oldCost) || "–"} → <b>${money(x.cost) || "–"}</b> · retail ${money(x.oldRetail) || "–"} → <b>${money(x.retail) || "–"}</b>${x.retailSuggested ? " (suggested)" : ""}</span></span></li>`).join("")}</ul>
+      <button id="btnApplyPrices" class="primary">Save ${r.rows.length} price(s) to Syncro</button>` : '<p class="muted">No prices found in that text.</p>')
+      + r.problems.map((p) => `<div class="warnbox">${esc(p)}</div>`).join("");
+    if ($("#btnApplyPrices")) $("#btnApplyPrices").onclick = async () => {
+      if (!confirm(`Save ${pendingPrices.length} price(s) to Syncro? Each one can be undone.`)) return;
+      $("#btnApplyPrices").disabled = true;
+      try {
+        const res = await api("/api/prices/apply", { rows: pendingPrices.map((x) => ({ id: x.id, cost: x.cost, retail: x.retail })) });
+        toast(`${res.ok.length} priced${res.failed.length ? `, ${res.failed.length} failed` : ""}`);
+        if (res.failed.length) alert(res.failed.map((f) => `#${f.id}: ${f.error}`).join("\n"));
+        $("#pricePaste").value = ""; $("#pricePreview").innerHTML = ""; pendingPrices = [];
+      } catch (e) { toast(e.message); }
+      loadReview();
+    };
+  } catch (e) { toast(e.message); }
+};
+
 $("#tickAll").onchange = () => $("#unscanned").querySelectorAll("input").forEach((i) => (i.checked = $("#tickAll").checked));
 $("#btnZero").onclick = async () => {
   const ids = [...$("#unscanned").querySelectorAll("input:checked")].map((i) => Number(i.value));

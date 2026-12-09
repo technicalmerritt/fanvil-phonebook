@@ -19,13 +19,15 @@ Nothing is written to Syncro unless you tap a button, and every change is logged
    - **In Syncro:** type how many there are and press **Enter** (or tap **Save**). The first save *sets* the quantity. Scanning the same item again *adds* to it, so you can also scan items one at a time.
    - **Not in Syncro:** the form fills itself in from Target or the barcode database. Check it, tap the supplier and tap **Add to Syncro**. If nothing is found, tap **📷 Photo of the box** and the details are read off the packaging.
    - **Same part from another supplier** (e.g. an iPhone 12 screen that usually comes from Replacebase, but this one's from MobileSentrix): tap **Already in Syncro… find it**, search, then tap **Same part, add as extra barcode**. From then on both boxes count as the one product, with your one price.
+   - **Don't know the cost?** Leave cost and retail blank and keep scanning. It goes on the **Needs a price** list on the Review screen (see below).
    - **Outer box / multipack:** tap **× 1** first and enter how many are inside.
    - **Not stock** (customer's item, repair spares, not for sale): tap **Not stock: skip this item**. It's skipped from then on.
    - **No barcode** (loose cables, used parts, refurbs): tap **No barcode**, search for it or create it, then **Print label**. The label scans like any other barcode.
    - **Same barcode on two products:** you'll be asked which one it is, and can switch the others off.
    - **Laptops and other serialised items:** scan or type each serial number.
 5. Made a mistake? Every save shows **Undo** for a few seconds, and everything is on the **Review** screen.
-6. When you're done, tap **Review**:
+6. **Pricing new items in one go:** on **Review → Needs a price**, tap **Copy list for Claude in Chrome**. On the PC, log in to the supplier's website, paste the list into the Claude side panel, and it fills in your cost for each item. Paste its table back into the box, tap **Check**, then **Save prices to Syncro**. Retail is suggested from cost if Claude leaves it blank. Each price change can be undone.
+7. When you're done, tap **Review**:
    - **Not scanned but in stock:** things Syncro thinks you have that you didn't scan. Untick anything that really is there, then tap **Set ticked items to 0**.
    - Tap **Finish stock take**.
 
@@ -139,7 +141,7 @@ Check-in by scanning against an ordered PO, drop-ship baskets to a customer's ad
 ## Developing
 ```bash
 npm ci
-npm test          # 32 tests: barcode matching, count rules, undo, pricing, Target XML, BASKET notes, labels
+npm test          # 35 tests: barcode matching, count rules, undo, pricing, Target XML, BASKET notes, labels
 npm run typecheck
 DATA_DIR=./data SYNCRO_API_TOKEN=... npm run dev
 ```
