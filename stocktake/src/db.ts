@@ -111,6 +111,8 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX barcode_aliases_product ON barcode_aliases(product_id);
   `,
+  // Every "Counting in" area used in a stock take. Review only offers to zero products in these areas.
+  `ALTER TABLE sessions ADD COLUMN areas TEXT NOT NULL DEFAULT '[]';`,
 ];
 
 export function openDb(file: string): DB {

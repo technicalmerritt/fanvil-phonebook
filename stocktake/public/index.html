@@ -31,10 +31,11 @@
           <button type="button" id="btnCamera" class="big" aria-label="Camera">📷</button>
         </form>
         <div class="chips">
-          <button id="chipShelf" class="chip">Shelf: <b id="shelfVal">–</b></button>
+          <button id="chipShelf" class="chip">Counting in: <b id="shelfVal">tap to set</b></button>
           <button id="chipMult" class="chip">× <b id="multVal">1</b></button>
           <button id="btnNoBarcode" class="chip">No barcode</button>
         </div>
+        <p id="resumeNote" class="muted small" hidden></p>
         <div id="camWrap" hidden><div id="cam"></div><button id="btnCamClose" class="small">Close camera</button></div>
         <div id="result"></div>
         <h3 class="muted small" id="recentTitle" hidden>Counted this stock take</h3>
@@ -51,7 +52,8 @@
       </div>
       <div class="card">
         <h3>Not scanned but Syncro says in stock (<span id="unscannedCount">0</span>)</h3>
-        <p class="muted small">Untick anything that really is here (or scan it). Nothing changes until you press the button.</p>
+        <ul id="areas" class="list small"></ul>
+        <p class="muted small">Only products in the areas you counted are ticked. Untick anything that really is here (or scan it). Nothing changes until you press the button.</p>
         <label class="small"><input type="checkbox" id="tickAll" checked> Tick / untick all</label>
         <ul id="unscanned" class="list checks"></ul>
         <button id="btnZero" class="danger">Set ticked items to 0</button>

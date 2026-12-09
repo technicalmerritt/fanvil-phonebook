@@ -72,8 +72,11 @@ async function refresh() {
   $("#scanArea").hidden = !s;
   $("#btnReview").hidden = !s;
   $("#sessionInfo").textContent = s ? `${s.name} · ${state.totals.items} items · ${state.totals.units} units` : "";
-  const shelf = store.get("shelf", s?.last_location || "");
-  $("#shelfVal").textContent = shelf || "–";
+  $("#shelfVal").textContent = area() || "tap to set";
+  $("#chipShelf").classList.toggle("primary", Boolean(area()));
+  const last = state.recent[0];
+  $("#resumeNote").hidden = !last;
+  if (last) $("#resumeNote").textContent = `Last counted: ${title(last)}${last.location ? ` · in ${last.location}` : ""} · ${ago(last.updated_at)}`;
   $("#multVal").textContent = mult;
   const ul = $("#recent");
   ul.innerHTML = "";
@@ -94,11 +97,22 @@ $("#btnStart").onclick = async () => {
   focusScan();
 };
 
-$("#chipShelf").onclick = () => {
-  const v = prompt("Shelf / location for the next items (e.g. Wall A). Leave blank for none.", store.get("shelf", ""));
+/** The area being counted (e.g. "iPhone drawer 3"). Kept on the server so phone and PC agree. */
+const area = () => state?.session?.last_location || "";
+function ago(iso) {
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (!(mins >= 0)) return "";
+  if (mins < 2) return "just now";
+  if (mins < 60) return `${mins} minutes ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs} hour${hrs > 1 ? "s" : ""} ago`;
+  const days = Math.round(hrs / 24);
+  return days === 1 ? "yesterday" : `${days} days ago`;
+}
+$("#chipShelf").onclick = async () => {
+  const v = prompt("Where are you counting? (e.g. iPhone drawer 3)\nProducts you count get this as their location in Syncro, if they haven't got one. Leave blank for none.", area());
   if (v === null) return;
-  store.set("shelf", v.trim());
-  $("#shelfVal").textContent = v.trim() || "–";
+  try { await api("/api/session/area", { area: v.trim() }); await refresh(); } catch (e) { toast(e.message); }
   focusScan();
 };
 $("#chipMult").onclick = () => {
@@ -128,7 +142,7 @@ const cleanBarcode = (s) => String(s ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim
 async function scan(code) {
   code = cleanBarcode(code);
   if (!code) return;
-  if (busy) return;
+  if (busy) return toast("Still saving the last item. Scan that one again.");
   busy = true;
   $("#result").innerHTML = `<div class="card muted">Looking up ${esc(code)}…</div>`;
   try {
@@ -207,7 +221,12 @@ async function save(p, qty, serials) {
   if (p.serialized && !serials.length) return toast("Scan or type a serial number for each one");
   busy = true;
   try {
-    const r = await api("/api/save", { productId: p.id, qty, multiplier: mult, serials, location: store.get("shelf", "") });
+    const a = area();
+    const had = (p.location || "").trim();
+    // Never change a location the product already has without asking.
+    const replaceLocation = Boolean(a && had && had.toLowerCase() !== a.toLowerCase())
+      && confirm(`Syncro has this in "${had}".\nChange its location to "${a}"?\n\n(The count saves either way.)`);
+    const r = await api("/api/save", { productId: p.id, qty, multiplier: mult, serials, location: a, replaceLocation });
     const name = title(r.product);
     toast(`${name}: ${r.oldQty} → ${r.newQty}`, r.changeIds);
     if (r.warnings?.length) alert(r.warnings.join("\n"));
@@ -332,7 +351,7 @@ function renderNew(r, opts = {}) {
       const res = await api("/api/create", {
         barcode: r.barcode || "", name: $("#nName").value, description: $("#nDesc").value, long_description: f.long_description,
         supplier, cost: $("#nCost").value, retail: $("#nRetail").value, qty: Number($("#nQty").value || 0), multiplier: mult,
-        location: store.get("shelf", ""), image_url: f.image_url, target_stockcode: f.target_stockcode,
+        location: area(), image_url: f.image_url, target_stockcode: f.target_stockcode,
         category: $("#nCat").value, serialized, serials, condition: $("#nCond").value,
       });
       toast(`Added ${res.product.name} (${res.newQty})`, res.changeIds);
@@ -473,15 +492,26 @@ async function loadReview() {
   try {
     const r = await api("/api/review");
     $("#reviewSynced").textContent = `Syncro products last loaded ${state.productsSyncedAt ? new Date(state.productsSyncedAt).toLocaleString("en-GB") : "never"}.`;
-    $("#unscannedCount").textContent = r.unscanned.length;
-    $("#unscanned").innerHTML = r.unscanned.map((p) => `<li><input type="checkbox" value="${p.id}" checked><span class="grow name">${esc(title(p))}<br><span class="muted small">${esc(p.name)}${p.physical_location ? ` · ${esc(p.physical_location)}` : ""}</span></span><span class="qty">${p.quantity}</span></li>`).join("") || '<li class="muted">None. Everything in stock was scanned.</li>';
+    $("#unscannedCount").textContent = r.unscanned.filter((p) => p.in_scope).length;
+    const inScope = r.areas.filter((a) => a.inScope);
+    const outside = r.areas.filter((a) => !a.inScope).reduce((n, a) => n + a.remaining, 0);
+    $("#areas").innerHTML = r.wholeShop ? '<li class="muted">No "Counting in" area was set, so this covers the whole shop.</li>' : inScope.map((a) => `<li><span class="grow">${esc(a.area)}</span><span class="muted">${a.counted} counted</span>&nbsp;·&nbsp;${a.remaining ? `<b>${a.remaining} not yet</b>` : '<span class="badge ok">done</span>'}</li>`).join("")
+      + (outside ? `<li class="muted">${outside} product${outside > 1 ? "s" : ""} elsewhere in the shop (not part of this stock take): listed at the bottom, not ticked</li>` : "");
+    let lastArea = null;
+    $("#unscanned").innerHTML = r.unscanned.map((p) => {
+      const a = (p.physical_location || "").trim();
+      const key = `${p.in_scope}|${a.toLowerCase()}`;
+      const head = key !== lastArea ? `<li class="muted small"><b>${esc(a || "No location in Syncro")}</b>${p.in_scope ? "" : " · not part of this stock take"}</li>` : "";
+      lastArea = key;
+      return head + `<li><input type="checkbox" value="${p.id}" ${p.in_scope ? "checked" : ""} ${p.in_scope ? "" : 'data-outside="1"'}><span class="grow name">${esc(title(p))}<br><span class="muted small">${esc(p.name)}${p.physical_location ? ` · ${esc(p.physical_location)}` : ""}</span></span><span class="qty">${p.quantity}</span></li>`;
+    }).join("") || '<li class="muted">None. Everything in stock was scanned.</li>';
     $("#btnZero").hidden = !r.unscanned.length;
     $("#countedCount").textContent = r.counted.length;
     $("#counted").innerHTML = r.counted.map((c) => `<li><span class="grow name">${esc(title(c))}</span><span class="muted small">was ${c.qty_before}</span><span class="qty">${c.counted}</span></li>`).join("");
     $("#createdCount").textContent = r.created.length;
     $("#created").innerHTML = r.created.map((c) => `<li><span class="grow name">${esc(title(c))}</span><span class="qty">${c.counted}</span></li>`).join("");
     renderUnpriced(r.unpriced || []);
-    const label = { tracking: "Stock tracking on", price: "Prices", alias: "Extra barcode", quantity: "Quantity", create: "Created", upc: "Barcode", location: "Shelf", disable: "Switched off", serial: "Serial added" };
+    const label = { tracking: "Stock tracking on", price: "Prices", alias: "Extra barcode", quantity: "Quantity", create: "Created", upc: "Barcode", location: "Location", disable: "Switched off", serial: "Serial added" };
     $("#changes").innerHTML = r.changes.map((c) => `<li><span class="grow small"><b>${esc(label[c.kind] || c.kind)}</b> ${esc(c.name || `#${c.product_id}`)}<br>
       <span class="muted">${new Date(c.at).toLocaleString("en-GB")}${c.kind === "quantity" ? ` · ${esc(c.old_value)} → ${esc(c.new_value)}` : c.kind === "price" ? ` · ${priceChange(c)}` : ""}</span></span>
       ${c.undone_at ? '<span class="muted small">undone</span>' : c.kind !== "serial" ? `<button data-undo="${c.id}">Undo</button>` : ""}</li>`).join("") || '<li class="muted">No changes yet</li>';
@@ -541,7 +571,8 @@ $("#btnCheckPrices").onclick = async () => {
   } catch (e) { toast(e.message); }
 };
 
-$("#tickAll").onchange = () => $("#unscanned").querySelectorAll("input").forEach((i) => (i.checked = $("#tickAll").checked));
+// "Tick all" only covers this stock take's areas; anything elsewhere has to be ticked one by one.
+$("#tickAll").onchange = () => $("#unscanned").querySelectorAll("input:not([data-outside])").forEach((i) => (i.checked = $("#tickAll").checked));
 $("#btnZero").onclick = async () => {
   const ids = [...$("#unscanned").querySelectorAll("input:checked")].map((i) => Number(i.value));
   if (!ids.length) return toast("Nothing ticked");

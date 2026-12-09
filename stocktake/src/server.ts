@@ -89,7 +89,7 @@ app.get(
     const recent = s
       ? db
           .prepare(
-            `SELECT c.product_id AS id, p.name, p.description, c.counted, c.created_new, c.updated_at
+            `SELECT c.product_id AS id, p.name, p.description, p.physical_location AS location, c.counted, c.created_new, c.updated_at
              FROM counts c JOIN products p ON p.id = c.product_id WHERE c.session_id = ? ORDER BY c.updated_at DESC LIMIT 40`,
           )
           .all(s.id)
@@ -127,6 +127,15 @@ app.get("/api/product/:id", api((c) => {
 }));
 
 app.post(
+  "/api/session/area",
+  api(async (c) => {
+    const b = await body(c);
+    st.setArea(db, sessionId(), String(b.area ?? ""));
+    return { ok: true };
+  }),
+);
+
+app.post(
   "/api/save",
   api(async (c) => {
     const b = await body(c);
@@ -136,6 +145,7 @@ app.post(
       qty: Number(b.qty ?? 1),
       multiplier: Number(b.multiplier ?? 1),
       location: typeof b.location === "string" ? b.location : undefined,
+      replaceLocation: b.replaceLocation === true,
       serials: Array.isArray(b.serials) ? b.serials.map(String) : undefined,
     });
   }),

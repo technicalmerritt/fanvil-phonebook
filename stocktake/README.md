@@ -14,7 +14,9 @@ Nothing is written to Syncro unless you tap a button, and every change is logged
 ### Stock take
 1. Open it: **counter PC** `http://<truenas-ip>:3000`, **phone** `https://<truenas-ip>:3443` (see "Phone camera" below).
 2. Tap **Start stock take**. It stays open until you tap **Finish**, so you can spread it over several days and switch between phone and PC.
-3. Tap **Shelf** and type where you are (e.g. `Wall A`). It's remembered and saved on each product you count.
+3. Tap **Counting in** and type where you are (e.g. `iPhone drawer 3`). Products you count get that as their location in Syncro if they haven't got one; if they already have a different one, it asks first.
+   - **Small stock takes are fine.** Do one drawer or one wall at a time: start a stock take (name it, e.g. "iPhone screens"), set **Counting in**, count, then **Finish**. Review only offers to zero products in the areas you chose, never the rest of the shop. With no area set, Review covers the whole shop.
+   - **Interrupted?** The stock take stays open. The scan screen shows what you counted last, where, and when.
 4. Scan an item:
    - **In Syncro:** type how many there are and press **Enter** (or tap **Save**). The first save *sets* the quantity. Scanning the same item again *adds* to it, so you can also scan items one at a time.
    - **Not in Syncro:** the form fills itself in from Target or the barcode database. Check it, tap the supplier and tap **Add to Syncro**. If nothing is found, tap **📷 Photo of the box** and the details are read off the packaging.
@@ -124,7 +126,7 @@ All settings are listed in `.env.example`. The important ones:
 
 ## How it fits with the Target feed import
 - Products the feed creates look like this: **name = manufacturer part code**, **description = Target's description**, barcode = EAN, `notes` = "Stock at Target…". New Target products from the scanner follow the same layout, so the feed recognises them.
-- The scanner **never writes `notes`** (the feed owns it). It writes the shelf into `physical_location`.
+- The scanner **never writes `notes`** (the feed owns it). It writes the area into `physical_location` (only fills a blank one unless you say yes).
 - Syncro is set to tax-inclusive prices, so retail prices are entered inc VAT. Cost is ex VAT, like Target's prices.
 - Target stock codes are taken from the product's Target vendor SKU where there is one. Otherwise they're matched by part code or EAN against Target's daily stock list. If it has to guess, the PO notes say so.
 
@@ -141,7 +143,7 @@ Check-in by scanning against an ordered PO, drop-ship baskets to a customer's ad
 ## Developing
 ```bash
 npm ci
-npm test          # 35 tests: barcode matching, count rules, undo, pricing, Target XML, BASKET notes, labels
+npm test          # 42 tests: barcode matching, count rules, undo, pricing, Target XML, BASKET notes, labels
 npm run typecheck
 DATA_DIR=./data SYNCRO_API_TOKEN=... npm run dev
 ```

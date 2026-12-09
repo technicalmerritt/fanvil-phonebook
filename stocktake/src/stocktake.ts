@@ -62,6 +62,24 @@ export function startSession(db: DB, name?: string): Session {
   return db.prepare("SELECT * FROM sessions WHERE id = ?").get(Number(r.lastInsertRowid)) as unknown as Session;
 }
 
+/** The area being counted right now ("iPhone drawer 3"). Shared by phone and PC, kept until changed. */
+export function setArea(db: DB, sessionId: number, area: string) {
+  requireSession(db, sessionId);
+  const a = area.trim().slice(0, 100);
+  const areas = sessionAreas(db, sessionId);
+  if (a && !areas.some((x) => x.toLowerCase() === a.toLowerCase())) areas.push(a);
+  db.prepare("UPDATE sessions SET last_location = ?, areas = ? WHERE id = ?").run(a, JSON.stringify(areas), sessionId);
+}
+
+export function sessionAreas(db: DB, sessionId: number): string[] {
+  const r = db.prepare("SELECT areas FROM sessions WHERE id = ?").get(sessionId) as { areas: string } | undefined;
+  try {
+    return JSON.parse(r?.areas || "[]");
+  } catch {
+    return [];
+  }
+}
+
 export function finishSession(db: DB, id: number) {
   db.prepare("UPDATE sessions SET status = 'finished', finished_at = ? WHERE id = ?").run(now(), id);
 }
@@ -255,7 +273,8 @@ export interface SaveInput {
   productId: number;
   qty: number; // counted this scan (before multiplier)
   multiplier?: number;
-  location?: string;
+  location?: string; // the area being counted ("iPhone drawer 3")
+  replaceLocation?: boolean; // product already has a different location: owner said yes, change it
   serials?: string[];
 }
 
@@ -326,7 +345,9 @@ export async function saveCount(d: Deps, inp: SaveInput): Promise<SaveResult> {
 
   const loc = inp.location?.trim();
   if (loc !== undefined) d.db.prepare("UPDATE sessions SET last_location = ? WHERE id = ?").run(loc ?? "", session.id);
-  if (loc && loc !== p.physical_location) {
+  // Fill in the product's location from the area being counted. A location it already has is only changed if the owner said so.
+  const had = (p.physical_location ?? "").trim();
+  if (loc && loc.toLowerCase() !== had.toLowerCase() && (!had || inp.replaceLocation)) {
     try {
       const u = await d.syncro.updateProduct(p.id, { physical_location: loc });
       upsertProduct(d.db, u);
@@ -574,21 +595,53 @@ export async function undoChange(d: Deps, changeId: number): Promise<string> {
 
 // ---------------- review ----------------
 
+/** Per area: how many products are counted and how many Syncro says are there but haven't been scanned yet. */
+export function areaSummary(
+  counted: { physical_location: string }[],
+  unscanned: { physical_location: string }[],
+  scope: { wholeShop: boolean; areas: Set<string> },
+) {
+  const m = new Map<string, { area: string; counted: number; remaining: number; inScope: boolean }>();
+  const at = (loc: string) => {
+    const area = (loc ?? "").trim();
+    const k = area.toLowerCase();
+    if (!m.has(k)) m.set(k, { area, counted: 0, remaining: 0, inScope: scope.wholeShop || scope.areas.has(k) });
+    return m.get(k)!;
+  };
+  for (const c of counted) at(c.physical_location).counted++;
+  for (const u of unscanned) at(u.physical_location).remaining++;
+  return [...m.values()].sort((a, b) => Number(b.inScope) - Number(a.inScope) || (!a.area ? 1 : !b.area ? -1 : a.area.localeCompare(b.area, "en", { numeric: true })));
+}
+
+/**
+ * The areas this stock take covers: every "Counting in" area chosen during it. Review only offers to zero products
+ * in those, so a small stock take of one drawer never touches the rest of the shop. No areas chosen = the whole shop.
+ */
+export function sessionScope(db: DB, sessionId: number): { wholeShop: boolean; areas: Set<string> } {
+  const areas = new Set(sessionAreas(db, sessionId).map((a) => a.trim().toLowerCase()));
+  return { wholeShop: areas.size === 0, areas };
+}
+
 export function review(db: DB, sessionId: number) {
   const counted = db
     .prepare(
-      `SELECT p.id, p.name, p.description, p.quantity, c.counted, c.qty_before, c.created_new, c.updated_at
+      `SELECT p.id, p.name, p.description, p.quantity, p.physical_location, c.counted, c.qty_before, c.created_new, c.updated_at
        FROM counts c JOIN products p ON p.id = c.product_id WHERE c.session_id = ? ORDER BY c.updated_at DESC`,
     )
-    .all(sessionId) as { id: number; name: string; description: string; quantity: number; counted: number; qty_before: number; created_new: number; updated_at: string }[];
-  const unscanned = db
-    .prepare(
-      `SELECT id, name, description, quantity, physical_location FROM products
-       WHERE disabled = 0 AND maintain_stock = 1 AND quantity > 0
-         AND id NOT IN (SELECT product_id FROM counts WHERE session_id = ?)
-       ORDER BY physical_location, name`,
-    )
-    .all(sessionId);
+    .all(sessionId) as { id: number; name: string; description: string; quantity: number; physical_location: string; counted: number; qty_before: number; created_new: number; updated_at: string }[];
+  const scope = sessionScope(db, sessionId);
+  const unscannedRows = (
+    db
+      .prepare(
+        `SELECT id, name, description, quantity, physical_location FROM products
+         WHERE disabled = 0 AND maintain_stock = 1 AND quantity > 0
+           AND id NOT IN (SELECT product_id FROM counts WHERE session_id = ?)
+         ORDER BY physical_location = '', physical_location COLLATE NOCASE, name`,
+      )
+      .all(sessionId) as { id: number; name: string; description: string; quantity: number; physical_location: string }[]
+  ).map((p) => ({ ...p, in_scope: scope.wholeShop || scope.areas.has((p.physical_location ?? "").trim().toLowerCase()) }));
+  // Areas this stock take covered come first; everything else is listed after, unticked.
+  const unscanned = [...unscannedRows.filter((p) => p.in_scope), ...unscannedRows.filter((p) => !p.in_scope)];
   const changes = db
     .prepare(
       `SELECT ch.id, ch.at, ch.kind, ch.product_id, ch.old_value, ch.new_value, ch.undone_at, p.name
@@ -597,6 +650,8 @@ export function review(db: DB, sessionId: number) {
     .all(sessionId);
   return {
     unpriced: unpriced(db, sessionId),
+    wholeShop: scope.wholeShop,
+    areas: areaSummary(counted, unscannedRows, scope),
     counted: counted.filter((c) => !c.created_new),
     created: counted.filter((c) => c.created_new),
     unscanned,

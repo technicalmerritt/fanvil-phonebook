@@ -234,3 +234,55 @@ describe("untracked products", () => {
     expect(syncro.data.get(5)!.maintain_stock).toBe(false);
   });
 });
+
+describe("counting by area", () => {
+  it("fills in an empty location, but only replaces an existing one when told to", async () => {
+    syncro.data.get(5)!.physical_location = "Back shelf";
+    await syncProducts(db, syncro as any);
+    const s = st.startSession(db);
+    st.setArea(db, s.id, "iPhone drawer 3");
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1, location: "iPhone drawer 3" });
+    expect(syncro.data.get(2)!.physical_location).toBe("iPhone drawer 3");
+    await st.saveCount(deps, { sessionId: s.id, productId: 5, qty: 1, location: "iPhone drawer 3" });
+    expect(syncro.data.get(5)!.physical_location).toBe("Back shelf");
+    await st.saveCount(deps, { sessionId: s.id, productId: 5, qty: 1, location: "iPhone drawer 3", replaceLocation: true });
+    expect(syncro.data.get(5)!.physical_location).toBe("iPhone drawer 3");
+  });
+
+  it("a small stock take only offers to zero products in the areas it covered", async () => {
+    syncro.data.get(1)!.physical_location = "iPhone drawer 3";
+    syncro.data.get(1)!.quantity = 2;
+    syncro.data.get(5)!.physical_location = "Slat wall";
+    await syncProducts(db, syncro as any);
+    const s = st.startSession(db, "iPhone screens");
+    st.setArea(db, s.id, "iPhone drawer 3");
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1, location: "iPhone drawer 3" });
+    const r = st.review(db, s.id);
+    const scope = Object.fromEntries(r.unscanned.map((p) => [p.id, p.in_scope]));
+    expect(scope[1]).toBe(true); // same drawer, not scanned: offered
+    expect(scope[5]).toBe(false); // slat wall: listed, never pre-ticked
+    expect(r.unscanned[0].id).toBe(1);
+    expect(r.areas.find((a) => a.area === "iPhone drawer 3")).toMatchObject({ counted: 1, remaining: 1, inScope: true });
+    expect(r.wholeShop).toBe(false);
+  });
+
+  it("a stray item from another area doesn't pull that whole area into the stock take", async () => {
+    syncro.data.get(5)!.physical_location = "Slat wall";
+    syncro.data.get(1)!.physical_location = "Slat wall";
+    syncro.data.get(1)!.quantity = 3;
+    await syncProducts(db, syncro as any);
+    const s = st.startSession(db);
+    st.setArea(db, s.id, "iPhone drawer 3");
+    await st.saveCount(deps, { sessionId: s.id, productId: 5, qty: 2, location: "iPhone drawer 3" }); // owner said no to moving it
+    const r = st.review(db, s.id);
+    expect(r.unscanned.find((p) => p.id === 1)!.in_scope).toBe(false);
+  });
+
+  it("with no area set, review covers the whole shop as before", async () => {
+    const s = st.startSession(db);
+    await st.saveCount(deps, { sessionId: s.id, productId: 2, qty: 1 });
+    const r = st.review(db, s.id);
+    expect(r.wholeShop).toBe(true);
+    expect(r.unscanned.every((p) => p.in_scope)).toBe(true);
+  });
+});
