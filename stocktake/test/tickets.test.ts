@@ -89,7 +89,7 @@ describe("price tickets", () => {
     expect(html).toContain('<div class="tx"><b>HDMI 2.0</b></div></li>');
     // every text size except the big price and the block that scales to fit has the 12pt (or larger) floor
     const sizes = [...html.matchAll(/font-size:([^;}]+)/g)].map((m) => m[1]!);
-    const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^(\.\d+em|[67]pt|1[67]px|(1[2-9]|[2-9]\d)(\.\d)?pt)$/.test(s));
+    const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^min\(\d+(\.\d)?pt,95cqh\)$/.test(s) && !/^(\.\d+em|[67]pt|1[67]px|(1[2-9]|[2-9]\d)(\.\d)?pt)$/.test(s));
     expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*30)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
   });
 
@@ -123,6 +123,9 @@ describe("price tickets", () => {
     expect((html.match(/class="sheet"/g) ?? []).length).toBe(3); // 14 per sheet
     expect(html).toContain("font-size:max(12pt,"); // the name is never smaller than 12pt
     expect(html).toContain(".hk{--a:#ff6600;--ai:#000000"); // black on the orange band, not white
+    expect(html).toContain('class="hlogo"'); // 70mm tags carry the logo
+    const small = tk.ticketPage(tk.listTickets(db), "hook", tk.getBrand(db), { hookW: 55, hookH: 30 });
+    expect(small).not.toContain('class="hlogo"'); // narrower ones give the room to the name and price
     expect(html).toContain("134");
   });
 

@@ -428,7 +428,10 @@ function fitTickets(){var cut=[];document.querySelectorAll(".t").forEach(functio
   if(dropped)cut.push(t.querySelector("h1").textContent+" ("+dropped+" left off)");
   var lo=min,hi=3.4;for(var i=0;i<14;i++){var mid=(lo+hi)/2;ok(mid)?lo=mid:hi=mid}
   f.style.setProperty("--f",lo)});
-  var w=document.getElementById("cut");if(w){w.hidden=!cut.length;w.textContent=cut.length?"Not every point fits at a readable size on: "+cut.filter(function(c,i){return cut.indexOf(c)===i}).join("; ")+". Use a bigger ticket or shorten the points.":""}}
+  document.querySelectorAll(".hk").forEach(function(k){var n=k.querySelector(".hn span"),p=k.querySelector(".hp");
+    if(n.scrollHeight>n.clientHeight+4)cut.push(n.textContent+" (name cut short)");
+    else if(p&&parseFloat(getComputedStyle(p).fontSize)*.75<14)cut.push(n.textContent+" (price too small to read)")});
+  var w=document.getElementById("cut");if(w){w.hidden=!cut.length;w.textContent=cut.length?"Not everything fits at a readable size on: "+cut.filter(function(c,i){return cut.indexOf(c)===i}).join("; ")+". Use a bigger ticket or tag, or shorten the wording.":""}}
 addEventListener("load",fitTickets);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitTickets);`;
 
 /**
@@ -436,12 +439,15 @@ addEventListener("load",fitTickets);if(document.fonts&&document.fonts.ready)docu
  * sitting on the band's edge, a large price, and the barcode for the till. The first selling point is the
  * smaller line under the name ("USB Stick" under "64GB USB 3.2 Gen 1").
  */
-function hookHtml(t: TicketView, style: TicketStyle, brand: Brand): string {
+function hookHtml(t: TicketView, style: TicketStyle, showLogo: boolean): string {
   const sub = (t.data.bullets[0] ?? "").split(/:\s+/)[0];
   return `<div class="cell"><div class="hk ${style}"><div class="hn"><span>${esc(t.data.headline)}</span>${sub ? `<i>${esc(sub)}</i>` : ""}</div>
-    <div class="hb"><div class="hl">${brand.logo ? `<img class="hlogo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}<span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div>
+    <div class="hb"><div class="hl">${showLogo ? `<img class="hlogo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}<span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div>
       <div class="hp"><span>${t.price ? pounds(t.price) : `<small>Ask</small>`}</span></div></div></div></div>`;
 }
+
+/** Narrower hook tags leave the logo off: at that size it crowds the name and price, which are all a customer reads at a hook. */
+const HOOK_LOGO_MIN_W = 70;
 
 /** Hook tags default to 70 x 40 mm, the size of the shop's Eurohook tickets. Kept between 30 x 22 mm (the smallest that takes 12pt text) and 100 x 70 mm. */
 export function hookSize(w?: number, h?: number): { w: number; h: number; cols: number; rows: number } {
@@ -460,7 +466,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
   const list = tickets.flatMap((t) => Array.from({ length: copies }, () => t));
   const per = f.cols * f.rows;
   const sheets: string[] = [];
-  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style, brand) : ticketHtml(t, size, brand, style))).join("")}</div>`);
+  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style, brand.logo && f.w >= HOOK_LOGO_MIN_W) : ticketHtml(t, size, brand, style))).join("")}</div>`);
   const primary = hex(brand.primary, FALLBACK.primary);
   const accent = hex(brand.accent, FALLBACK.accent);
   const pad = isHook ? 1.5 : per === 1 ? 7 : 5; // a white margin so a slightly-off cut never shows
@@ -534,13 +540,13 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     /* slatwall hook tag */
     .hk{--a:${accent};--ai:${inkOn(accent)};width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#000;border-radius:${Math.min(3.5, f.h * 0.08).toFixed(1)}mm}
     .hn{background:var(--a);color:var(--ai);border-radius:0 0 ${Math.min(3.5, f.h * 0.08).toFixed(1)}mm ${Math.min(3.5, f.h * 0.08).toFixed(1)}mm;padding:1.2mm 2.5mm 1.5mm;text-align:right;line-height:1.08;flex:none}
-    .hn span{font-size:max(12pt,${(f.h * 0.135).toFixed(2)}mm);font-weight:800;letter-spacing:-.01em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-    .hn i{font-style:normal;font-size:12pt;font-weight:500;display:${f.h >= 36 ? "block" : "none"};margin-left:${hookWide ? Math.min(13, f.h * 0.3).toFixed(1) : 0}mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:.4mm}
+    .hn span{font-size:max(12pt,${(f.h * 0.135).toFixed(2)}mm);font-weight:800;letter-spacing:-.01em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+    .hn i{font-style:normal;font-size:12pt;font-weight:500;display:${f.h >= 36 ? "block" : "none"};margin-left:${brand.logo && f.w >= HOOK_LOGO_MIN_W ? Math.min(13, f.h * 0.3).toFixed(1) : 0}mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:.4mm}
     .hk.plain{border:.5mm solid #000}.hk.plain .hn{background:#fff;color:#000;border-bottom:.5mm solid #000}
-    .hb{flex:1;min-height:0;display:flex;align-items:stretch;justify-content:space-between;gap:1.5mm;padding:0 2.5mm 1mm}
-    .hl{display:${hookWide ? "flex" : "none"};flex-direction:column;justify-content:space-between;width:22mm;flex:none}
+    .hb{flex:1;min-height:0;container-type:size;display:flex;align-items:stretch;justify-content:space-between;gap:1.5mm;padding:0 2.5mm 1mm}
+    .hl{display:${hookWide ? "flex" : "none"};flex-direction:column;justify-content:${brand.logo && f.w >= HOOK_LOGO_MIN_W ? "space-between" : "flex-end"};width:22mm;flex:none}
     .hlogo{height:${Math.min(11, f.h * 0.24).toFixed(1)}mm;width:auto;align-self:flex-start;margin-top:-${Math.min(4, f.h * 0.09).toFixed(1)}mm;background:#fff;border-radius:1.5mm;padding:.5mm}
-    .hp{flex:1;font-size:${hookPricePt.toFixed(1)}pt;font-weight:900;line-height:.9;letter-spacing:-.04em;display:flex;align-items:center;justify-content:flex-end;color:#000;white-space:nowrap}
+    .hp{flex:1;font-size:min(${hookPricePt.toFixed(1)}pt,95cqh);font-weight:900;line-height:.9;letter-spacing:-.04em;display:flex;align-items:center;justify-content:flex-end;color:#000;white-space:nowrap}
     .hp>span{line-height:.9}.hp sup{font-size:.45em;line-height:1;vertical-align:top;position:relative;top:.08em}.hp small{font-size:.6em}
     .hk .bc{width:22mm;text-align:center;font-size:6pt;line-height:1}
     .hk .bc svg{width:100%;height:${f.h < 30 ? 3.5 : 4.5}mm;display:block}.hk .bc i{font-style:normal;display:${f.h < 30 ? "none" : "block"}}
