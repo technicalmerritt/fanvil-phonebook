@@ -63,6 +63,11 @@ export function startSession(db: DB, name?: string): Session {
 }
 
 /** The area being counted right now ("iPhone drawer 3"). Shared by phone and PC, kept until changed. */
+/** Supplier names typed in under "Other", most used first, for quick picking next time. */
+export function otherSupplierNames(db: DB): string[] {
+  return (db.prepare("SELECT name FROM other_suppliers GROUP BY lower(name) ORDER BY COUNT(*) DESC, max(at) DESC LIMIT 30").all() as { name: string }[]).map((r) => r.name);
+}
+
 export function setArea(db: DB, sessionId: number, area: string) {
   requireSession(db, sessionId);
   const a = area.trim().slice(0, 100);
@@ -369,6 +374,7 @@ export interface CreateInput {
   description?: string;
   long_description?: string;
   supplier: Supplier;
+  supplierName?: string; // who the supplier really is, when "Other" was picked
   cost: number | null;
   retail: number | null;
   qty: number;
@@ -418,6 +424,8 @@ export async function createProduct(d: Deps, inp: CreateInput): Promise<SaveResu
   upsertProduct(d.db, created);
   const warnings: string[] = [];
   if (retail == null) warnings.push("No price yet. It's on the Review screen under \"Needs a price\": don't sell it until it's priced.");
+  const otherName = inp.supplier === "other" ? (inp.supplierName ?? "").trim().slice(0, 80) : "";
+  if (otherName) d.db.prepare("INSERT OR REPLACE INTO other_suppliers (product_id, name, at) VALUES (?, ?, ?)").run(created.id, otherName, now());
   if (!vendorId && inp.supplier !== "other") warnings.push(`${supplierName} has no Syncro vendor id in SUPPLIERS, so the vendor was left blank.`);
   const changeIds = [logChange(d.db, { session_id: inp.sessionId, product_id: created.id, kind: "create", new_value: fields })];
 
@@ -684,13 +692,13 @@ export async function zeroProducts(d: Deps, sessionId: number, ids: number[]) {
 export function unpriced(db: DB, sessionId: number) {
   const rows = db
     .prepare(
-      `SELECT p.id, p.name, p.description, p.upc_raw, p.price_cost, p.price_retail, p.vendor_ids, c.created_new
-       FROM counts c JOIN products p ON p.id = c.product_id
+      `SELECT p.id, p.name, p.description, p.upc_raw, p.price_cost, p.price_retail, p.vendor_ids, c.created_new, o.name AS other_supplier
+       FROM counts c JOIN products p ON p.id = c.product_id LEFT JOIN other_suppliers o ON o.product_id = p.id
        WHERE c.session_id = ? AND p.disabled = 0
          AND (p.price_cost IS NULL OR p.price_cost <= 0 OR p.price_retail IS NULL OR p.price_retail <= 0)
        ORDER BY c.updated_at`,
     )
-    .all(sessionId) as { id: number; name: string; description: string; upc_raw: string; price_cost: number | null; price_retail: number | null; vendor_ids: string; created_new: number }[];
+    .all(sessionId) as { id: number; name: string; description: string; upc_raw: string; price_cost: number | null; price_retail: number | null; vendor_ids: string; created_new: number; other_supplier: string | null }[];
   return rows.map((r) => ({
     id: r.id,
     name: r.name,
@@ -699,6 +707,7 @@ export function unpriced(db: DB, sessionId: number) {
     cost: r.price_cost && r.price_cost > 0 ? r.price_cost : null,
     retail: r.price_retail && r.price_retail > 0 ? r.price_retail : null,
     vendor_ids: JSON.parse(r.vendor_ids || "[]") as number[],
+    other_supplier: r.other_supplier ?? "",
     created_new: Boolean(r.created_new),
   }));
 }

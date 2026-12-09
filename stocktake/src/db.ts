@@ -113,6 +113,8 @@ const MIGRATIONS: string[] = [
   `,
   // Every "Counting in" area used in a stock take. Review only offers to zero products in these areas.
   `ALTER TABLE sessions ADD COLUMN areas TEXT NOT NULL DEFAULT '[]';`,
+  // Supplier typed in for products added under "Other" (suppliers with no button / no Syncro vendor yet).
+  `CREATE TABLE other_suppliers (product_id INTEGER PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL);`,
 ];
 
 export function openDb(file: string): DB {

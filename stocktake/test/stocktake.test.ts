@@ -286,3 +286,13 @@ describe("counting by area", () => {
     expect(r.unscanned.every((p) => p.in_scope)).toBe(true);
   });
 });
+
+describe("other suppliers", () => {
+  it("remembers who the supplier is when Other is picked, and shows it on the price list", async () => {
+    const s = st.startSession(db);
+    const r = await st.createProduct(deps, { sessionId: s.id, barcode: "OTH123", name: "Pixel 7 screen", supplier: "other", supplierName: "Mobile Parts UK", qty: 1 } as any);
+    const row = st.unpriced(db, s.id).find((p) => p.id === r.product.id)!;
+    expect(row.other_supplier).toBe("Mobile Parts UK");
+    expect(st.otherSupplierNames(db)).toEqual(["Mobile Parts UK"]);
+  });
+});

@@ -286,7 +286,9 @@ async function printLabel(productId) {
 
 // ---------------- new products ----------------
 function supplierButtons(selected) {
-  return `<div class="seg" id="supSeg">${state.suppliers.map((s) => `<button type="button" data-k="${esc(s.key)}" class="${s.key === selected ? "on" : ""}">${esc(s.name)}</button>`).join("")}</div>`;
+  return `<div class="seg" id="supSeg">${state.suppliers.map((s) => `<button type="button" data-k="${esc(s.key)}" class="${s.key === selected ? "on" : ""}">${esc(s.name)}</button>`).join("")}</div>
+    <label id="supOtherWrap" ${selected === "other" ? "" : "hidden"}>Who's the supplier?<input id="nSupName" list="supOtherList" placeholder="e.g. Mobile Parts UK" autocomplete="off"></label>
+    <datalist id="supOtherList">${(state.otherSuppliers || []).map((n) => `<option value="${esc(n)}">`).join("")}</datalist>`;
 }
 
 function renderNew(r, opts = {}) {
@@ -325,6 +327,8 @@ function renderNew(r, opts = {}) {
     const b = e.target.closest("button"); if (!b) return;
     supplier = b.dataset.k;
     $("#supSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    $("#supOtherWrap").hidden = supplier !== "other";
+    if (supplier === "other") $("#nSupName").focus();
   };
   $("#nCost").onchange = async () => {
     const cost = $("#nCost").value;
@@ -338,6 +342,8 @@ function renderNew(r, opts = {}) {
   if ($("#lnkFind")) $("#lnkFind").onclick = () => openSearch(r.barcode);
   $("#btnAdd").onclick = async () => {
     if (!supplier) return toast("Tap the supplier");
+    const supplierName = supplier === "other" ? $("#nSupName").value.trim() : "";
+    if (supplier === "other" && !supplierName) { $("#nSupName").focus(); return toast("Type who the supplier is"); }
     const serialized = $("#nSerial").checked;
     let serials = [];
     if (serialized) {
@@ -350,7 +356,7 @@ function renderNew(r, opts = {}) {
     try {
       const res = await api("/api/create", {
         barcode: r.barcode || "", name: $("#nName").value, description: $("#nDesc").value, long_description: f.long_description,
-        supplier, cost: $("#nCost").value, retail: $("#nRetail").value, qty: Number($("#nQty").value || 0), multiplier: mult,
+        supplier, supplierName, cost: $("#nCost").value, retail: $("#nRetail").value, qty: Number($("#nQty").value || 0), multiplier: mult,
         location: area(), image_url: f.image_url, target_stockcode: f.target_stockcode,
         category: $("#nCat").value, serialized, serials, condition: $("#nCond").value,
       });
@@ -531,7 +537,7 @@ function renderUnpriced(list) {
   unpricedList = list;
   $("#priceCard").hidden = !list.length && !$("#pricePreview").innerHTML;
   $("#unpricedCount").textContent = list.length;
-  $("#unpriced").innerHTML = list.map((p) => `<li><span class="grow name">${esc(title(p))}<br><span class="muted small">#${p.id} · ${esc(p.barcode || "no barcode")}${supplierOf(p.vendor_ids) ? ` · ${esc(supplierOf(p.vendor_ids))}` : ""}</span></span>
+  $("#unpriced").innerHTML = list.map((p) => `<li><span class="grow name">${esc(title(p))}<br><span class="muted small">#${p.id} · ${esc(p.barcode || "no barcode")}${supplierOf(p.vendor_ids) || p.other_supplier ? ` · ${esc(supplierOf(p.vendor_ids) || p.other_supplier)}` : ""}</span></span>
     <span class="small">${p.cost == null ? '<span class="err">no cost</span>' : money(p.cost)}<br>${p.retail == null ? '<span class="err">no retail</span>' : money(p.retail)}</span></li>`).join("");
 }
 $("#btnCopyPrices").onclick = async () => {
@@ -540,14 +546,14 @@ $("#btnCopyPrices").onclick = async () => {
     "Please find my trade cost for each item below. I'm logged in to the supplier's website in this browser.",
     "- Look in my order history first and use the price I last paid. If I've never ordered it, use the price shown to me when logged in.",
     "- Match by the barcode/SKU first (Replacebase SKUs look like RBSKU12345), then by name.",
-    "- If the Supplier column is blank, try Replacebase first, then MobileSentrix, then iParts4u.",
+    "- If the Supplier column is blank or says Other, don't search for it: first ask me who the supplier is for each of those items, and wait for my answer.",
     "- Cost must be EX VAT, per single item. If the site only shows a price inc VAT, divide it by 1.2. If it's a multi-pack, divide by the pack size.",
     "- Leave Retail inc VAT blank: my stock app works it out from the cost.",
     "- Never guess. If you can't find an item or aren't sure it's the same product, leave its cost blank.",
     "Reply with this table, same columns, ID column unchanged, Cost ex VAT filled in as a plain number (e.g. 14.20). Under the table, list any items you left blank and why, without any prices in that list.",
     "",
     "ID | Name | Barcode | Supplier | Cost ex VAT | Retail inc VAT",
-    ...unpricedList.map((p) => [p.id, cell(title(p)), cell(cleanBarcode(p.barcode)), cell(supplierOf(p.vendor_ids)), p.cost ?? "", p.retail ?? ""].join(" | ")),
+    ...unpricedList.map((p) => [p.id, cell(title(p)), cell(cleanBarcode(p.barcode)), cell(supplierOf(p.vendor_ids) || p.other_supplier), p.cost ?? "", p.retail ?? ""].join(" | ")),
   ];
   const text = lines.join("\n");
   try { await navigator.clipboard.writeText(text); toast(`Copied ${unpricedList.length} item(s)`); }

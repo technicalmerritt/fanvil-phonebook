@@ -100,6 +100,7 @@ app.get(
       totals,
       recent,
       suppliers: cfg.syncro.suppliers.map(({ key, name, vendorId }) => ({ key, name, vendorId })),
+      otherSuppliers: st.otherSupplierNames(db),
       features: {
         syncro: syncro.configured,
         target: target.configured,
@@ -162,6 +163,7 @@ app.post(
       description: b.description ? String(b.description) : undefined,
       long_description: b.long_description ? String(b.long_description) : undefined,
       supplier: String(b.supplier ?? "other"),
+      supplierName: b.supplierName ? String(b.supplierName) : undefined,
       cost: n(b.cost),
       retail: n(b.retail),
       qty: Number(b.qty ?? 1),
