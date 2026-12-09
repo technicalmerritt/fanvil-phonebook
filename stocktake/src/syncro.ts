@@ -68,7 +68,8 @@ export class SyncroClient {
   private gapMs = 360;
 
   constructor(subdomain: string, private token: string, private fetchImpl: typeof fetch = fetch) {
-    this.base = `https://${subdomain}.syncromsp.com/api/v1`;
+    // SYNCRO_BASE_URL is only for testing against a pretend Syncro.
+    this.base = process.env.SYNCRO_BASE_URL || `https://${subdomain}.syncromsp.com/api/v1`;
   }
 
   get configured() {

@@ -80,7 +80,7 @@ async function refresh() {
   $("#recentTitle").hidden = !state.recent.length;
   for (const r of state.recent) {
     const li = document.createElement("li");
-    li.innerHTML = `<span class="grow name">${esctitle(r)}${r.created_new ? ' <span class="badge ok">new</span>' : ""}</span><span class="qty">${r.counted}</span>`;
+    li.innerHTML = `<span class="grow name">${esc(title(r))}${r.created_new ? ' <span class="badge ok">new</span>' : ""}</span><span class="qty">${r.counted}</span>`;
     li.onclick = () => openProduct(r.id);
     ul.appendChild(li);
   }
@@ -218,7 +218,7 @@ function renderMultiple(r) {
   el.innerHTML = `<div class="card"><h3>This barcode is on ${r.products.length} Syncro products</h3>
     <p class="muted small">Pick the right one. You can switch the others off so this doesn't happen again.</p>
     <ul class="list checks">${r.products.map((p, i) => `<li><input type="radio" name="dup" value="${p.id}" ${i === 0 ? "checked" : ""}>
-      <span class="grow"><b>${esctitle(p)}</b><br><span class="muted small">#${p.id} · ${esc(p.name)} · qty ${p.quantity} · ${money(p.price_retail)}</span></span></li>`).join("")}</ul>
+      <span class="grow"><b>${esc(title(p))}</b><br><span class="muted small">#${p.id} · ${esc(p.name)} · qty ${p.quantity} · ${money(p.price_retail)}</span></span></li>`).join("")}</ul>
     <div class="row"><button id="btnUseOne" class="primary">Count this one</button><button id="btnUseDisable">Count this one, switch off the others</button></div></div>`;
   const chosen = () => r.products.find((p) => String(p.id) === $('input[name=dup]:checked').value);
   $("#btnUseOne").onclick = () => renderFound(chosen(), r.barcode);
@@ -349,7 +349,7 @@ function showMatches(matches, barcode) {
   if (!box) return;
   if (!matches.length) { box.innerHTML = ""; return; }
   box.innerHTML = `<div class="matches"><b>Already in Syncro?</b> <span class="muted small">Use one of these instead of making a duplicate.</span>
-    <ul class="list">${matches.map((m) => `<li><span class="grow"><span class="name">${esctitle(m)}</span><br>
+    <ul class="list">${matches.map((m) => `<li><span class="grow"><span class="name">${esc(title(m))}</span><br>
       <span class="muted small">${esc(m.reason || "")} · ${esc(m.name)} · ${m.barcode ? `barcode ${esc(m.barcode)}` : "no barcode"} · qty ${m.quantity}</span></span>
       <button data-id="${m.id}">${barcode ? (m.barcode ? "Same part, add as extra barcode" : "Link barcode") : "Count this"}</button></li>`).join("")}</ul></div>`;
   box.querySelectorAll("button[data-id]").forEach((b) => (b.onclick = async () => {
@@ -424,7 +424,7 @@ function openSearch(barcode) {
       if (q.length < 2) return ($("#nbResults").innerHTML = "");
       const list = await api(`/api/search?q=${encodeURIComponent(q)}`);
       if (barcode) { $("#nbResults").innerHTML = ""; const box = document.createElement("div"); box.id = "matchBox"; $("#nbResults").appendChild(box); showMatches(list, barcode); return; }
-      $("#nbResults").innerHTML = list.map((p) => `<li data-id="${p.id}"><span class="grow"><span class="name">${esctitle(p)}</span><br>
+      $("#nbResults").innerHTML = list.map((p) => `<li data-id="${p.id}"><span class="grow"><span class="name">${esc(title(p))}</span><br>
         <span class="muted small">${esc(p.name)} · ${p.barcode ? esc(p.barcode) : "no barcode"} · qty ${p.quantity}</span></span><button>Count</button></li>`).join("") || '<li class="muted">Nothing found</li>';
       $("#nbResults").querySelectorAll("li[data-id]").forEach((li) => (li.onclick = () => renderFound(list.find((p) => String(p.id) === li.dataset.id), "")));
     }, 250);
@@ -468,12 +468,12 @@ async function loadReview() {
     const r = await api("/api/review");
     $("#reviewSynced").textContent = `Syncro products last loaded ${state.productsSyncedAt ? new Date(state.productsSyncedAt).toLocaleString("en-GB") : "never"}.`;
     $("#unscannedCount").textContent = r.unscanned.length;
-    $("#unscanned").innerHTML = r.unscanned.map((p) => `<li><input type="checkbox" value="${p.id}" checked><span class="grow name">${esctitle(p)}<br><span class="muted small">${esc(p.name)}${p.physical_location ? ` · ${esc(p.physical_location)}` : ""}</span></span><span class="qty">${p.quantity}</span></li>`).join("") || '<li class="muted">None. Everything in stock was scanned.</li>';
+    $("#unscanned").innerHTML = r.unscanned.map((p) => `<li><input type="checkbox" value="${p.id}" checked><span class="grow name">${esc(title(p))}<br><span class="muted small">${esc(p.name)}${p.physical_location ? ` · ${esc(p.physical_location)}` : ""}</span></span><span class="qty">${p.quantity}</span></li>`).join("") || '<li class="muted">None. Everything in stock was scanned.</li>';
     $("#btnZero").hidden = !r.unscanned.length;
     $("#countedCount").textContent = r.counted.length;
-    $("#counted").innerHTML = r.counted.map((c) => `<li><span class="grow name">${esctitle(c)}</span><span class="muted small">was ${c.qty_before}</span><span class="qty">${c.counted}</span></li>`).join("");
+    $("#counted").innerHTML = r.counted.map((c) => `<li><span class="grow name">${esc(title(c))}</span><span class="muted small">was ${c.qty_before}</span><span class="qty">${c.counted}</span></li>`).join("");
     $("#createdCount").textContent = r.created.length;
-    $("#created").innerHTML = r.created.map((c) => `<li><span class="grow name">${esctitle(c)}</span><span class="qty">${c.counted}</span></li>`).join("");
+    $("#created").innerHTML = r.created.map((c) => `<li><span class="grow name">${esc(title(c))}</span><span class="qty">${c.counted}</span></li>`).join("");
     const label = { alias: "Extra barcode", quantity: "Quantity", create: "Created", upc: "Barcode", location: "Shelf", disable: "Switched off", serial: "Serial added" };
     $("#changes").innerHTML = r.changes.map((c) => `<li><span class="grow small"><b>${esc(label[c.kind] || c.kind)}</b> ${esc(c.name || `#${c.product_id}`)}<br>
       <span class="muted">${new Date(c.at).toLocaleString("en-GB")}${c.kind === "quantity" ? ` · ${esc(c.old_value)} → ${esc(c.new_value)}` : ""}</span></span>
@@ -566,4 +566,5 @@ $("#btnOrderLookup").onclick = async () => {
 };
 
 // ---------------- start ----------------
-refresh().then(() => go("scan")).catch((e) => ($("main").innerHTML = `<div class="card err">${esc(e.message)}</div>`));
+// A startup problem shows as a message; it must never wipe the page (the screens are still needed).
+refresh().catch((e) => toast(`Couldn't load: ${e.message}`)).finally(() => go("scan"));
