@@ -6,7 +6,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const money = (v) => (v == null || v === "" ? "no price" : `£${Number(v).toFixed(2)}`);
 const FLAGS = ["", "New in", "Offer", "Best seller", "Refurbished", "Last one", "Staff pick"];
 
-let state = { tickets: [], brand: {}, addons: [], sizes: [], ai: false };
+let state = { tickets: [], brand: {}, addons: [], sizes: [], styles: [], ai: false };
 let ticked = new Set();
 let openId = null;
 
@@ -54,7 +54,7 @@ function editor(t) {
   const custom = d.flag && !FLAGS.includes(d.flag);
   return `<div class="edit">
     <label>Headline <input class="eHead" maxlength="90" value="${esc(d.headline)}"></label>
-    <label>Selling points, one per line (A4 shows 6, A5 5, A6 4, A7 2)
+    <label>Selling points, one per line. Add a colon for a smaller line underneath, e.g. <b>16GB: Memory</b>. The text grows to fill the ticket; if there are too many to fit at a readable size, the last ones are left off.
       <textarea class="eBullets" rows="6">${esc(d.bullets.join("\n"))}</textarea></label>
     ${state.ai ? `<button class="btnAi small">Rewrite as selling points (AI)</button>` : ""}
     <div class="row">
@@ -85,7 +85,7 @@ $("#tickets").addEventListener("click", (ev) => run(async () => {
   if (ev.target.classList.contains("pick")) { ev.target.checked ? ticked.add(id) : ticked.delete(id); render(); return; }
   if (ev.target.classList.contains("btnEdit")) { openId = openId === id ? null : id; render(); return; }
   if (ev.target.classList.contains("btnSave")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); openId = null; render(); toast("Saved"); return; }
-  if (ev.target.classList.contains("btnPreview")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); render(); window.open(`/tickets/print?ids=${id}&size=${$("#size").value}`, "_blank"); return; }
+  if (ev.target.classList.contains("btnPreview")) { state = await api("/api/tickets/save", { productId: id, data: readEditor(li) }); render(); window.open(`/tickets/print?ids=${id}&size=${$("#size").value}&style=${$("#style").value}`, "_blank"); return; }
   if (ev.target.classList.contains("btnRemove")) { if (!confirm("Remove this ticket? The product stays in Syncro.")) return; ticked.delete(id); openId = null; state = await api("/api/tickets/remove", { productId: id }); render(); return; }
   if (ev.target.classList.contains("btnAi")) {
     ev.target.disabled = true; ev.target.textContent = "Writing…";
@@ -196,7 +196,7 @@ $("#btnPrint").onclick = () => run(async () => {
     await api("/api/tickets/printed", { ids });
     state = await api("/api/tickets");
   } catch (e) { win?.close(); throw e; }
-  const url = `/tickets/print?ids=${ids.join(",")}&size=${$("#size").value}&copies=${parseInt($("#copies").value, 10) || 1}`;
+  const url = `/tickets/print?ids=${ids.join(",")}&size=${$("#size").value}&style=${$("#style").value}&copies=${parseInt($("#copies").value, 10) || 1}`;
   if (win) win.location = url; else location.href = url;
   render();
 });
@@ -209,12 +209,8 @@ $("#size").onchange = () => { try { localStorage.setItem("st.ticketSize", $("#si
   let saved = "a5";
   try { saved = localStorage.getItem("st.ticketSize") || "a5"; } catch { /* private mode */ }
   $("#size").value = saved;
+  $("#style").innerHTML = state.styles.map((s) => `<option value="${s.key}">${esc(s.name)}</option>`).join("");
+  try { $("#style").value = localStorage.getItem("st.ticketStyle") || "block"; } catch { /* private mode */ }
+  $("#style").onchange = () => { try { localStorage.setItem("st.ticketStyle", $("#style").value); } catch { /* private mode */ } };
   render(); renderAddons(); renderBrand();
-  // First visit: take the colours from the logo so tickets are on-brand straight away.
-  if (!state.brand.primary) {
-    const first = () => { if (pickFromLogo(true)) saveBrand(); };
-    const img = $("#logo");
-    if (img.complete && img.naturalWidth) first(); else img.addEventListener("load", first, { once: true });
-    $("#brandCard").open = true;
-  }
 })();

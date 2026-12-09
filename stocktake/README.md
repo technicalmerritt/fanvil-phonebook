@@ -43,7 +43,8 @@ Menu (☰) → **Make price tickets**. Branded shelf and window tickets in A4, A
 - Search for a product and it gets a ticket: headline and selling points cut from the Syncro description (or the Target description when Syncro's is thin), the Syncro retail price inc VAT, and the barcode so the ticket can be scanned at the till.
 - **Add-ons** (antivirus, set-up and data transfer, fitted screen protector...) are Syncro products, so the ticket always shows the till price. Each has "suggest for" words; a new ticket for a laptop or PC gets antivirus and set-up ticked for you. Change the list under "Add-ons you offer".
 - Prices are re-read from Syncro when you print. If a price changes later, the ticket shows **Price changed: print again**.
-- Branding: the logo is the one set in Syncro, and the two colours are picked from it the first time you open the page. Change them, the shop name and the wording under "Your branding".
+- Branding: navy and orange from the shop logo (`public/brand-logo.png`; without that file the logo set in Syncro is used). Change the colours, shop name and wording under "Your branding". Two designs: **Colour block** and **Plain** (black on white, least ink).
+- Easy to read, always: text contrasts with its background at least 7:1 (a colour that can't is swapped for black or white, so never white on orange or orange on white), and nothing a customer reads prints smaller than 12pt. The name and selling points grow to fill the ticket; on small tickets the last points are left off rather than shrunk. Write a point as `16GB: Memory` to get a bold fact with a smaller line under it.
 - With an AI key set, **Rewrite as selling points (AI)** turns a spec list into plain-English benefits. It only uses facts already in the product details; check it before saving.
 - Tickets never write to Syncro. A "was" price should only be one you really charged recently.
 

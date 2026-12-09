@@ -63,12 +63,34 @@ describe("price tickets", () => {
     }
     const html = tk.ticketPage(tickets, "a5", brand);
     expect(html).toContain("Test &lt;Shop&gt;");
-    expect(html).toContain("--p:#ffcc00;--pi:#000000;--price:#111111"); // dark text on, and a black price for, a light brand colour
-    expect(html).toContain("--tick:#003366;");
-    expect(html).toContain("--a:#003366;--ai:#ffffff");
+    // a light brand colour gets black text on it, and is never used as text on white
+    expect(html).toContain("--p:#ffcc00;--pi:#000000;--a:#003366;--ai:#ffffff;--pt:#000000");
     expect(html).toContain("Save £50");
-    expect(html).toContain("+ £35");
+    expect(html).toContain("+£35");
+    expect(tk.ticketPage(tickets, "a5", brand, { style: "plain" })).toContain('class="t plain wide a5"');
+    expect(tk.ticketPage(tickets, "a5", brand, { style: "nope" as any })).toContain('class="t block wide a5"');
     expect(html).toContain("inc VAT");
+  });
+
+  it("keeps text easy to read whatever the brand colours are", () => {
+    expect(tk.inkOn("#ff6600")).toBe("#000000"); // never white on orange
+    expect(tk.inkOn("#193660")).toBe("#ffffff");
+    expect(tk.contrast("#ff6600", tk.inkOn("#ff6600"))).toBeGreaterThanOrEqual(7);
+    expect(tk.textOnWhite("#ff6600")).toBe("#000000"); // never orange text on white
+    expect(tk.textOnWhite("#193660")).toBe("#193660");
+    for (const c of ["#ff6600", "#193660", "#777777", "#00aaff", "#ffffff", "#000000", "#e63946"]) {
+      expect(tk.contrast(c, tk.inkOn(c))).toBeGreaterThanOrEqual(4.5);
+      expect(tk.contrast("#ffffff", tk.textOnWhite(c))).toBeGreaterThanOrEqual(7);
+    }
+    const db = setup();
+    tk.saveTicket(db, 1, { bullets: ["200Hz: Smooth play", "HDMI 2.0"] });
+    const html = tk.ticketPage(tk.listTickets(db), "a6", tk.getBrand(db));
+    expect(html).toContain("<li><b>200Hz</b><span>Smooth play</span></li>");
+    expect(html).toContain("<li><b>HDMI 2.0</b></li>");
+    // every text size except the big price and the block that scales to fit has the 12pt (or larger) floor
+    const sizes = [...html.matchAll(/font-size:([^;}]+)/g)].map((m) => m[1]!);
+    const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^(\.\d+em|7pt|1[67]px)$/.test(s));
+    expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*30)", "calc(var(--u)*27)"]);
   });
 
   it("ignores a was price that isn't higher, and bad input", () => {

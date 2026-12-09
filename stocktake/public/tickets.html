@@ -49,8 +49,8 @@
 
     <details class="card" id="brandCard">
       <summary><b>Your branding</b> <span class="muted small">(logo, colours, wording)</span></summary>
-      <p class="muted small">The logo is the one set in Syncro.</p>
-      <div class="row"><img id="logo" src="/tickets/logo" alt="" style="max-height:60px;max-width:200px;background:#fff;border-radius:8px;padding:4px"><span id="noLogo" class="muted small" hidden>No logo found in Syncro (Admin, Account profile).</span></div>
+      <p class="muted small">Tickets always print easy to read: strong contrast (a colour that would be hard to read is swapped for black or white) and nothing smaller than 12pt.</p>
+      <div class="row"><img id="logo" src="/tickets/logo" alt="" style="max-height:60px;max-width:200px;background:#fff;border-radius:8px;padding:4px"><span id="noLogo" class="muted small" hidden>No logo found.</span></div>
       <label class="row"><input type="checkbox" id="bLogo" style="width:auto"> Show the logo on tickets</label>
       <div class="row">
         <label>Main colour <input type="color" id="bPrimary"></label>
@@ -58,7 +58,7 @@
         <button id="btnFromLogo">Pick colours from my logo</button>
       </div>
       <div id="swatches" class="row"></div>
-      <label>Shop name <input id="bName" maxlength="40"></label>
+      <label>Shop name <input id="bName" maxlength="40" placeholder="Leave blank if your logo already has the name"></label>
       <label>Line under the name <input id="bTagline" maxlength="80"></label>
       <label>Promise at the bottom of every ticket <input id="bPromise" maxlength="90"></label>
       <label>Phone / website line <input id="bContact" maxlength="80" placeholder="e.g. 01234 567890 · yourshop.co.uk"></label>
@@ -68,6 +68,7 @@
 
   <div class="printbar">
     <label class="row" style="margin:0">Size <select id="size"></select></label>
+    <label class="row" style="margin:0">Design <select id="style"></select></label>
     <label class="row" style="margin:0">Copies <input id="copies" type="number" min="1" max="50" value="1" style="width:70px"></label>
     <span class="spacer"></span>
     <button id="btnPrint" class="primary big">Preview and print</button>

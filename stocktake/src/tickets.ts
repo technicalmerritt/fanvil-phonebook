@@ -18,8 +18,8 @@ import type { SyncroProduct } from "./syncro.js";
 
 /** w/h = one ticket in mm. k = text scale against A4. bullets/addons = how many fit. */
 export const TICKET_SIZES = {
-  a4: { name: "A4 (1 per sheet)", w: 210, h: 297, cols: 1, rows: 1, k: 1, bullets: 6, addons: 3, layout: "tall" },
-  a5: { name: "A5 (2 per sheet)", w: 210, h: 148.5, cols: 1, rows: 2, k: 0.74, bullets: 5, addons: 3, layout: "wide" },
+  a4: { name: "A4 (1 per sheet)", w: 210, h: 297, cols: 1, rows: 1, k: 1, bullets: 8, addons: 3, layout: "tall" },
+  a5: { name: "A5 (2 per sheet)", w: 210, h: 148.5, cols: 1, rows: 2, k: 0.74, bullets: 6, addons: 3, layout: "wide" },
   a6: { name: "A6 (4 per sheet)", w: 105, h: 148.5, cols: 2, rows: 2, k: 0.5, bullets: 4, addons: 2, layout: "tall" },
   a7: { name: "A7 (8 per sheet)", w: 105, h: 74.25, cols: 2, rows: 4, k: 0.36, bullets: 2, addons: 1, layout: "wide" },
 } as const;
@@ -38,15 +38,15 @@ export interface Brand {
 }
 export const DEFAULT_BRAND: Brand = {
   name: "Technical Merritt",
-  tagline: "Computer and phone repairs, sales and support",
+  tagline: "Computer Services",
   contact: "",
   promise: "Checked and set up by us · Local help after you buy",
-  primary: "",
-  accent: "",
+  primary: "#193660", // navy and orange from the shop logo
+  accent: "#ff6600",
   logo: true,
 };
 /** Used only until colours have been picked from the logo or typed in. */
-const FALLBACK = { primary: "#1d3557", accent: "#e63946" };
+const FALLBACK = { primary: "#193660", accent: "#ff6600" };
 
 const hex = (s: unknown, d: string) => (typeof s === "string" && /^#[0-9a-f]{6}$/i.test(s.trim()) ? s.trim().toLowerCase() : d);
 const text = (s: unknown, max: number) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -69,16 +69,6 @@ export function saveBrand(db: DB, b: Partial<Brand>): Brand {
   };
   kvSet(db, "ticket_brand", JSON.stringify(next));
   return next;
-}
-
-/** Black or white, whichever reads better on the colour (WCAG relative luminance). Light brand colours also get a black price and ticks. */
-export function inkOn(colour: string): "#000000" | "#ffffff" {
-  const [r, g, b] = [1, 3, 5].map((i) => {
-    const v = parseInt(colour.slice(i, i + 2), 16) / 255;
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  }) as [number, number, number];
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return lum > 0.4 ? "#000000" : "#ffffff";
 }
 
 // ---------------- add-ons ----------------
@@ -283,7 +273,7 @@ export function listTickets(db: DB): TicketView[] {
 
 const PointsSchema = z.object({
   headline: z.string().describe("Product name a shopper understands at a glance, max 60 characters. Brand and what it is, e.g. 'piXL 27\" Full HD Gaming Monitor'. No part codes."),
-  bullets: z.array(z.string()).describe("3 to 5 selling points, each max 55 characters. Lead with what it does for the customer, then the spec that proves it, e.g. 'Smooth, blur-free gaming: 200Hz refresh'."),
+  bullets: z.array(z.string()).describe("4 to 6 selling points. Each is a short fact (max 18 characters), then a colon, then what it means for the customer in a few plain words (max 30 characters), e.g. '200Hz: Smooth, blur-free play' or '256GB SSD: Starts in seconds'."),
 });
 
 const POINTS_SYSTEM = `You write shelf price tickets for a small UK computer and phone shop.
@@ -310,135 +300,169 @@ export async function aiPoints(cfg: Config["ai"], details: string): Promise<{ he
 }
 
 // ---------------- printable page ----------------
+//
+// Easy-read rules (many customers are older, so these are fixed, not options):
+//  - Text and its background always contrast at least 7:1 (WCAG AAA). Colours that can't manage it are
+//    swapped for black or white. White never sits on a light brand colour such as orange.
+//  - Nothing a customer reads prints smaller than 12pt, whatever the ticket size. Small tickets show
+//    less instead of shrinking the text.
+//  - No faded grey text. The name and selling points grow to fill the space, so tickets aren't half empty.
+
+export const TICKET_STYLES = {
+  block: "Colour block (main colour behind the name)",
+  plain: "Plain (black on white, least ink)",
+} as const;
+export type TicketStyle = keyof typeof TICKET_STYLES;
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const plain = (v: number) => `£${v.toFixed(2).replace(/\.00$/, "")}`;
 const pounds = (v: number) => {
   const [whole, pence] = v.toFixed(2).split(".");
-  return `<span class="cur">£</span>${Number(whole).toLocaleString("en-GB")}${pence === "00" ? "" : `<span class="pence">.${pence}</span>`}`;
+  return `<sup>£</sup>${Number(whole).toLocaleString("en-GB")}${pence === "00" ? "" : `<sup class="pp">.${pence}</sup>`}`;
 };
-const plain = (v: number) => `£${v.toFixed(2).replace(/\.00$/, "")}`;
 
-function ticketHtml(t: TicketView, size: TicketSize, brand: Brand): string {
+function luminance(colour: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(colour.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+/** WCAG contrast ratio between two colours, 1 (none) to 21 (black on white). */
+export function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+/** Black or white text, whichever is easier to read on the colour. */
+export const inkOn = (colour: string): "#000000" | "#ffffff" => (contrast(colour, "#000000") >= contrast(colour, "#ffffff") ? "#000000" : "#ffffff");
+/** The brand colour if it is dark enough to read as text on white (7:1), otherwise black. */
+export const textOnWhite = (colour: string) => (contrast(colour, "#ffffff") >= 7 ? colour : "#000000");
+
+/** "16GB: Memory" prints as a bold fact with a smaller line under it. */
+const point = (b: string) => {
+  const m = b.match(/^(.{2,40}?)\s*(?::\s+|\s\|\s)(.+)$/);
+  return m ? `<li><b>${esc(m[1]!)}</b><span>${esc(m[2]!)}</span></li>` : `<li><b>${esc(b)}</b></li>`;
+};
+
+function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: TicketStyle): string {
   const f = TICKET_SIZES[size];
-  const tiny = size === "a7";
-  const bullets = t.data.bullets.slice(0, f.bullets);
   const addons = t.addons.slice(0, f.addons);
   const saving = t.data.was && t.price && t.data.was > t.price ? t.data.was - t.price : 0;
-  const head = `
-    <div class="head">
-      ${brand.logo ? `<img class="logo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}
-      <div class="brand"><b>${esc(brand.name)}</b>${!tiny && brand.tagline ? `<span>${esc(brand.tagline)}</span>` : ""}</div>
-      ${t.data.flag ? `<div class="flag">${esc(t.data.flag)}</div>` : ""}
-    </div>`;
-  const what = `
-    <div class="what">
-      <h1>${esc(t.data.headline)}</h1>
-      ${bullets.length ? `<ul>${bullets.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>` : ""}
-    </div>`;
-  const price = `
-    <div class="price">
-      ${saving ? `<div class="was">Was <s>${plain(t.data.was!)}</s> <b>Save ${plain(saving)}</b></div>` : ""}
-      <div class="now">${t.price ? pounds(t.price) : "Ask for price"}</div>
-      ${t.price ? `<div class="vat">inc VAT</div>` : ""}
-    </div>`;
-  const extras = addons.length
-    ? `<div class="extras">
-        <h2>${tiny ? "Add" : "Make it complete"}</h2>
-        ${addons
-          .map(
-            (a) => `<div class="extra"><div><b>${esc(a.label)}</b>${!tiny && a.pitch ? `<span>${esc(a.pitch)}</span>` : ""}</div>${a.price ? `<em>+ ${plain(a.price)}</em>` : ""}</div>`,
-          )
-          .join("")}
-        ${tiny ? "" : `<p>Ask us to add ${addons.length > 1 ? "these" : "this"} today.</p>`}
-      </div>`
-    : "";
-  const foot = `
-    <div class="foot">
-      <div class="trust">${esc(brand.promise)}${brand.contact && !tiny ? `<span>${esc(brand.contact)}</span>` : ""}</div>
-      <div class="bc">${barcodeSvg(t.code)}<span>${esc(t.code)}</span></div>
-    </div>`;
-  const body = f.layout === "wide"
-    ? `<div class="cols"><div class="left">${what}</div><div class="right">${price}${extras}</div></div>`
-    : `${what}${price}${extras}`;
-  return `<div class="cell"><div class="t ${size} ${f.layout}">${head}${body}${foot}</div></div>`;
+  return `<div class="cell"><div class="t ${style} ${f.layout} ${size}">
+    <div class="hd">${brand.logo ? `<img class="logo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}
+      <span class="bn">${brand.name ? `<b>${esc(brand.name)}</b>` : ""}${brand.tagline ? `<i>${esc(brand.tagline)}</i>` : ""}</span>
+      ${t.data.flag ? `<span class="flag">${esc(t.data.flag)}</span>` : ""}</div>
+    <div class="mid"><div class="fit"><h1>${esc(t.data.headline)}</h1>
+      ${t.data.bullets.length ? `<ul class="specs">${t.data.bullets.slice(0, f.bullets).map(point).join("")}</ul>` : ""}</div></div>
+    <div class="buy">
+      <div class="pr">${saving ? `<div class="was">Was <s>${plain(t.data.was!)}</s><em>Save ${plain(saving)}</em></div>` : ""}
+        <div class="now">${t.price ? pounds(t.price) : `<small>Ask for price</small>`}</div>${t.price ? `<div class="vat">inc VAT</div>` : ""}</div>
+      ${addons.length ? `<div class="ex"><h2>Make it complete</h2>${addons.map((a) => `<div class="row"><span><b>${esc(a.label)}</b>${a.pitch ? `<i>${esc(a.pitch)}</i>` : ""}</span>${a.price ? `<em>+${plain(a.price)}</em>` : ""}</div>`).join("")}</div>` : ""}
+    </div>
+    <div class="ft"><span class="promise">${esc(brand.promise)}${brand.contact ? `<br>${esc(brand.contact)}` : ""}</span><span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div>
+  </div></div>`;
 }
 
-export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand, opts: { copies?: number } = {}): string {
+/**
+ * Grows the name and selling points until they fill the space left on each ticket. If they don't fit even
+ * at the smallest allowed size (12pt), the last points are dropped rather than printing anything smaller.
+ */
+const FIT_SCRIPT = `
+function fitTickets(){document.querySelectorAll(".mid").forEach(function(m){
+  var f=m.querySelector(".fit"),cs=getComputedStyle(m),H=m.clientHeight-parseFloat(cs.paddingTop)-parseFloat(cs.paddingBottom);
+  function ok(s){f.style.setProperty("--f",s);if(f.offsetHeight>H||f.scrollWidth>f.clientWidth+1)return false;
+    var els=f.querySelectorAll("li,h1");for(var i=0;i<els.length;i++)if(els[i].scrollWidth>els[i].clientWidth+1)return false;return true}
+  var min=.55;
+  while(!ok(min)){var li=f.querySelectorAll("li");if(!li.length)break;li[li.length-1].remove()}
+  var lo=min,hi=3.4;for(var i=0;i<14;i++){var mid=(lo+hi)/2;ok(mid)?lo=mid:hi=mid}
+  f.style.setProperty("--f",lo)})}
+addEventListener("load",fitTickets);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitTickets);`;
+
+export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand, opts: { copies?: number; style?: TicketStyle } = {}): string {
   const f = TICKET_SIZES[size] ?? TICKET_SIZES.a5;
+  const style: TicketStyle = opts.style && opts.style in TICKET_STYLES ? opts.style : "block";
   const copies = Math.max(1, Math.min(50, Math.floor(opts.copies ?? 1) || 1));
   const list = tickets.flatMap((t) => Array.from({ length: copies }, () => t));
   const per = f.cols * f.rows;
   const sheets: string[] = [];
-  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => ticketHtml(t, size, brand)).join("")}</div>`);
+  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => ticketHtml(t, size, brand, style)).join("")}</div>`);
   const primary = hex(brand.primary, FALLBACK.primary);
   const accent = hex(brand.accent, FALLBACK.accent);
+  const pad = per === 1 ? 7 : 5;
+  // --u is 1% of a tall ticket's width (half that on wide ones), so one design scales to every size.
+  // Every size a customer reads is max(12pt, ...): the 12pt floor.
   const css = `
     *{box-sizing:border-box;margin:0;padding:0}
     html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-    body{font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;color:#111;background:#888}
+    body{font-family:Inter,"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;color:#000;background:#888}
     @page{size:A4 portrait;margin:0}
-    .noprint{padding:12px 16px;font-size:15px;background:#fff;border-bottom:1px solid #ccc;position:sticky;top:0;z-index:2}
-    .noprint button{font-size:16px;padding:8px 18px;margin-left:8px}
+    .noprint{padding:12px 16px;font-size:16px;background:#fff;border-bottom:1px solid #ccc;position:sticky;top:0;z-index:2}
+    .noprint button{font-size:17px;padding:8px 18px;margin-left:8px}
     .sheet{width:210mm;height:297mm;background:#fff;margin:8mm auto;display:grid;grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
-    .cell{width:${f.w}mm;height:${f.h}mm;padding:${per === 1 ? 7 : 5}mm;${per === 1 ? "" : "outline:.2mm dashed #aaa;outline-offset:-.1mm;"}}
-    .t{--k:${f.k};--p:${primary};--pi:${inkOn(primary)};--price:${inkOn(primary) === "#ffffff" ? primary : "#111111"};--tick:${inkOn(accent) === "#ffffff" ? accent : "#111111"};--a:${accent};--ai:${inkOn(accent)};
-      width:100%;height:100%;display:flex;flex-direction:column;border:calc(var(--k)*1.2mm) solid var(--p);border-radius:calc(var(--k)*5mm);overflow:hidden;background:#fff}
-    .head{background:var(--p);color:var(--pi);display:flex;align-items:center;gap:calc(var(--k)*5mm);padding:calc(var(--k)*5mm) calc(var(--k)*8mm);flex:none}
-    .logo{height:calc(var(--k)*18mm);max-width:calc(var(--k)*46mm);object-fit:contain;background:#fff;border-radius:calc(var(--k)*2mm);padding:calc(var(--k)*1.5mm);flex:none}
-    .brand{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.15}
-    .brand b{font-size:calc(var(--k)*22pt);letter-spacing:-.01em}
-    .brand span{font-size:calc(var(--k)*11pt);opacity:.9}
-    .flag{background:var(--a);color:var(--ai);font-weight:800;text-transform:uppercase;letter-spacing:.04em;font-size:calc(var(--k)*13pt);padding:calc(var(--k)*2.5mm) calc(var(--k)*5mm);border-radius:999px;white-space:nowrap;flex:none}
-    .what{padding:calc(var(--k)*8mm) calc(var(--k)*10mm) 0;flex:1;min-height:0;overflow:hidden}
-    h1{font-size:calc(var(--k)*34pt);line-height:1.08;letter-spacing:-.02em;font-weight:800;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
-    ul{list-style:none;margin-top:calc(var(--k)*6mm)}
-    li{font-size:calc(var(--k)*17pt);line-height:1.25;padding-left:calc(var(--k)*10mm);margin-bottom:calc(var(--k)*3mm);position:relative}
-    li::before{content:"✓";position:absolute;left:0;top:0;color:var(--tick);font-weight:900}
-    .price{padding:calc(var(--k)*4mm) calc(var(--k)*10mm);flex:none}
-    .was{font-size:calc(var(--k)*15pt);color:#444}
-    .was b{background:var(--a);color:var(--ai);padding:0 calc(var(--k)*3mm);border-radius:calc(var(--k)*1.5mm);margin-left:calc(var(--k)*2mm)}
-    .now{font-size:calc(var(--k)*96pt);font-weight:900;line-height:.95;letter-spacing:-.04em;color:var(--price)}
-    .now .cur{font-size:.55em;vertical-align:.5em;margin-right:.03em}
-    .now .pence{font-size:.5em;vertical-align:.62em;letter-spacing:-.02em}
-    .vat{font-size:calc(var(--k)*11pt);color:#555;margin-top:calc(var(--k)*1mm)}
-    .extras{margin:calc(var(--k)*2mm) calc(var(--k)*8mm) calc(var(--k)*5mm);padding:calc(var(--k)*5mm) calc(var(--k)*6mm);border-radius:calc(var(--k)*4mm);background:color-mix(in srgb,var(--a) 11%,#fff);border:calc(var(--k)*.6mm) solid var(--a);flex:none}
-    .extras h2{font-size:calc(var(--k)*13pt);text-transform:uppercase;letter-spacing:.06em;margin-bottom:calc(var(--k)*2mm)}
-    .extra{display:flex;align-items:center;gap:calc(var(--k)*4mm);padding:calc(var(--k)*2mm) 0;border-top:calc(var(--k)*.3mm) solid rgba(0,0,0,.15)}
-    .extra div{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.2}
-    .extra b{font-size:calc(var(--k)*14pt)}
-    .extra span{font-size:calc(var(--k)*11pt);color:#333}
-    .extra em{font-style:normal;font-weight:800;font-size:calc(var(--k)*17pt);white-space:nowrap}
-    .extras p{font-size:calc(var(--k)*11pt);margin-top:calc(var(--k)*2mm);font-weight:600}
-    .foot{display:flex;align-items:flex-end;gap:calc(var(--k)*6mm);padding:calc(var(--k)*3mm) calc(var(--k)*10mm) calc(var(--k)*5mm);border-top:calc(var(--k)*.4mm) solid #ddd;flex:none}
-    .trust{flex:1;min-width:0;font-size:calc(var(--k)*11pt);font-weight:600;line-height:1.25;display:flex;flex-direction:column}
-    .trust span{font-weight:400;color:#444}
-    .bc{width:calc(var(--k)*46mm);flex:none;text-align:center;font-size:calc(var(--k)*7pt);color:#333;line-height:1}
-    .bc svg{width:100%;height:calc(var(--k)*11mm);display:block}
-    .bc span{display:block;margin-top:calc(var(--k)*1mm)}
-    /* wide tickets (A5, A7): words on the left, price and add-ons on the right */
-    .cols{flex:1;min-height:0;display:flex}
-    .cols .left{flex:1.15;min-width:0;display:flex}
-    .cols .right{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;border-left:calc(var(--k)*.4mm) solid #ddd}
-    .wide .what{padding-right:calc(var(--k)*6mm)}
-    .wide h1{font-size:calc(var(--k)*30pt)}
-    .wide .now{font-size:calc(var(--k)*84pt)}
-    .wide .price{padding:calc(var(--k)*3mm) calc(var(--k)*8mm)}
-    .wide .extras{margin:calc(var(--k)*2mm) calc(var(--k)*6mm) calc(var(--k)*4mm)}
-    /* A7: a shelf-edge card. Name, price, one add-on. Small type is bumped up so it stays readable. */
-    .a7 .brand b{font-size:calc(var(--k)*24pt)}
-    .a7 .logo{height:calc(var(--k)*16mm)}
-    .a7 h1{font-size:calc(var(--k)*30pt);-webkit-line-clamp:3}
-    .a7 li{font-size:calc(var(--k)*19pt)}
-    .a7 .vat,.a7 .trust{font-size:calc(var(--k)*14pt)}
-    .a7 .extras h2{display:inline;font-size:calc(var(--k)*14pt);margin:0}
-    .a7 .extras{padding:calc(var(--k)*3mm) calc(var(--k)*5mm)}
-    .a7 .extra{border-top:0;padding:calc(var(--k)*1mm) 0 0}
-    .a7 .extra b{font-size:calc(var(--k)*16pt)}
-    .a7 .extra em{font-size:calc(var(--k)*19pt)}
-    .a7 .bc{font-size:calc(var(--k)*10pt)}
+    .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm;${per === 1 ? "" : "outline:.2mm dashed #999;outline-offset:-.1mm;"}}
+    .t{--u:${((f.w - pad * 2) / 100) * (f.layout === "wide" ? 0.5 : 1)}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
+      width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;border-radius:calc(var(--u)*3.5)}
+    .t.tall{grid-template:auto 1fr auto auto/1fr}
+    .t.wide{grid-template:auto 1fr auto/1.12fr 1fr}
+    .wide .hd,.wide .ft{grid-column:1/3}.wide .buy{grid-column:2;grid-row:2;justify-content:center}.wide .mid{grid-column:1;grid-row:2}
+    .hd{display:flex;align-items:center;gap:calc(var(--u)*2.5);padding:calc(var(--u)*3) calc(var(--u)*5)}
+    .logo{height:max(9mm,calc(var(--u)*9.5));width:auto;max-width:40%;object-fit:contain;flex:none;display:block}
+    .bn{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.12}
+    .bn b{font-size:max(13pt,calc(var(--u)*4.4));letter-spacing:-.02em}.bn i{font-style:normal;font-size:max(12pt,calc(var(--u)*3))}
+    .flag{font-size:max(12pt,calc(var(--u)*3.2));font-weight:800;text-transform:uppercase;letter-spacing:.05em;padding:calc(var(--u)*1.2) calc(var(--u)*3);border-radius:99px;white-space:nowrap;background:var(--a);color:var(--ai)}
+    .mid{min-height:0;min-width:0;overflow:hidden;padding:calc(var(--u)*4) calc(var(--u)*5)}
+    .fit{font-size:calc(var(--u)*var(--f,1))}
+    h1{font-size:max(16pt,7.4em);line-height:1.02;letter-spacing:-.03em;font-weight:800;text-wrap:balance}
+    .specs{list-style:none;margin-top:3.2em;display:grid;grid-template-columns:1fr 1fr;gap:1.8em}
+    .specs li{display:flex;flex-direction:column;line-height:1.14;min-width:0}
+    .specs b{font-size:max(12pt,4.1em);letter-spacing:-.015em}.specs span{font-size:max(12pt,2.9em);margin-top:.12em}
+    .buy{display:flex;flex-direction:column;justify-content:flex-end;min-width:0}
+    .pr{padding:calc(var(--u)*3) calc(var(--u)*5)}
+    .was{font-size:max(12pt,calc(var(--u)*4));display:flex;flex-wrap:wrap;gap:calc(var(--u)*2);align-items:center;margin-bottom:calc(var(--u)*1)}
+    .was em{font-style:normal;font-weight:800;padding:calc(var(--u)*.5) calc(var(--u)*2);border-radius:calc(var(--u)*1);background:var(--p);color:var(--pi)}
+    .now{font-size:calc(var(--u)*25);font-weight:900;line-height:.86;letter-spacing:-.05em;display:flex;align-items:flex-start;color:var(--pt)}
+    .wide .now{font-size:calc(var(--u)*30)}
+    .now sup{font-size:.42em;line-height:1;margin-top:.12em;letter-spacing:-.02em}.now .pp{margin-left:.04em}
+    .now small{font-size:.32em;letter-spacing:-.02em;line-height:1.1}
+    .vat{font-size:max(12pt,calc(var(--u)*3.3));font-weight:600;margin-top:calc(var(--u)*1.2)}
+    .ex{margin:0 calc(var(--u)*4) calc(var(--u)*3.5);padding:calc(var(--u)*2.6) calc(var(--u)*3.5);border-radius:calc(var(--u)*2.5);background:var(--a);color:var(--ai)}
+    .ex h2{font-size:max(12pt,calc(var(--u)*3));text-transform:uppercase;letter-spacing:.08em;margin-bottom:calc(var(--u)*.6)}
+    .ex .row{display:flex;align-items:center;gap:calc(var(--u)*2);padding:calc(var(--u)*1.4) 0}
+    .ex .row+.row{border-top:.3mm solid currentColor}
+    .ex span{flex:1;display:flex;flex-direction:column;line-height:1.16;min-width:0}
+    .ex b{font-size:max(12pt,calc(var(--u)*3.8))}.ex i{font-style:normal;font-size:max(12pt,calc(var(--u)*3))}
+    .ex em{font-style:normal;font-weight:900;font-size:max(14pt,calc(var(--u)*4.8));letter-spacing:-.02em;white-space:nowrap}
+    .ft{display:flex;justify-content:space-between;align-items:center;gap:calc(var(--u)*3);padding:calc(var(--u)*2.2) calc(var(--u)*5);border-top:.3mm solid #000;font-size:max(12pt,calc(var(--u)*3));font-weight:600;line-height:1.25}
+    .promise{flex:1;min-width:0}
+    .bc{width:max(30mm,calc(var(--u)*26));flex:none;text-align:center;font-weight:400;font-size:7pt;line-height:1}
+    .bc svg{width:100%;height:max(6mm,calc(var(--u)*5.5));display:block}.bc i{font-style:normal;display:block;margin-top:.5mm}
+    /* small tickets show less rather than print smaller */
+    .a6 .ex i,.a7 .ex i,.a7 .ex h2,.a7 .bn i,.a7 .promise,.a6 .hd:has(.flag) .bn i{display:none}
+    .a6 .flag,.a7 .flag{letter-spacing:0;padding-left:calc(var(--u)*2.2);padding-right:calc(var(--u)*2.2)}
+    .a7 .ft{justify-content:flex-end;padding:calc(var(--u)*1.5) calc(var(--u)*4);border-top:0}
+    .a7 .bc{width:26mm}.a7 .bc svg{height:4.5mm}
+    .a7 .hd{padding:calc(var(--u)*2.5) calc(var(--u)*4)}.a7 .logo{height:7mm}
+    .a7 .mid{padding:calc(var(--u)*3) calc(var(--u)*4)}.a7 .pr{padding:calc(var(--u)*2) calc(var(--u)*4)}
+    .a7 .specs{grid-template-columns:1fr;gap:1em;margin-top:2.2em}
+    .a7 .ex{margin:0 calc(var(--u)*3) calc(var(--u)*2);padding:calc(var(--u)*1.2) calc(var(--u)*3)}
+    .a7 .now{font-size:calc(var(--u)*27)}
+    /* Colour block: main colour behind the name and points */
+    .block .hd,.block .mid{background:var(--p);color:var(--pi)}
+    .block .hd{padding-bottom:calc(var(--u)*1)}.block.wide .hd{padding-bottom:calc(var(--u)*3)}
+    .block.tall .mid{border-radius:0 0 calc(var(--u)*5) calc(var(--u)*5)}
+    .block .specs li{border-left:calc(var(--u)*.7) solid var(--a);padding-left:1.6em}
+    .block .ft{border-top-color:#bbb}
+    /* Plain: black on white with a black frame */
+    .plain{border:.6mm solid #000}
+    .plain .hd{border-bottom:.6mm solid #000}
+    .plain .now{color:#000}.plain .was em{background:#000;color:#fff}
+    .plain .specs{gap:1.2em}.plain .specs li{background:#eceff3;border-radius:1.5em;padding:1.5em 1.8em}
+    .plain .pr{border-top:.6mm solid #000}.plain.wide .pr{border-top:0}.plain.wide .buy{border-left:.6mm solid #000}
+    .plain .ex{background:#000;color:#fff}
+    .plain .ft{border-top:.6mm solid #000}
     @media print{body{background:#fff}.noprint{display:none}.sheet{margin:0}}`;
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Price tickets</title>
   <style>${css}</style></head><body>
   <div class="noprint">${esc(f.name)} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page"), with background graphics on${per > 1 ? ", then cut along the dashed lines" : ""}.
-  <button onclick="print()">Print</button></div>${sheets.join("")}</body></html>`;
+  <button onclick="print()">Print</button></div>${sheets.join("")}<script>${FIT_SCRIPT}</script></body></html>`;
 }

@@ -252,6 +252,7 @@ const ticketState = () => ({
   brand: tk.getBrand(db),
   addons: tk.getAddOns(db).map((a) => ({ ...a, price: getProduct(db, a.id)?.price_retail ?? null, missing: !getProduct(db, a.id) })),
   sizes: Object.entries(tk.TICKET_SIZES).map(([key, v]) => ({ key, name: v.name })),
+  styles: Object.entries(tk.TICKET_STYLES).map(([key, name]) => ({ key, name })),
   ai: Boolean(cfg.ai.apiKey),
 });
 app.get("/api/tickets", api(() => ticketState()));
@@ -299,12 +300,14 @@ app.get("/tickets/print", (c) => {
   const chosen = ids.map((id) => all.find((t) => t.id === id)).filter((t): t is tk.TicketView => Boolean(t && !t.gone));
   if (!chosen.length) return c.text("No tickets to print", 400);
   const size = (c.req.query("size") ?? "a5") as tk.TicketSize;
-  return c.html(tk.ticketPage(chosen, size in tk.TICKET_SIZES ? size : "a5", tk.getBrand(db), { copies: Number(c.req.query("copies") ?? 1) }));
+  return c.html(tk.ticketPage(chosen, size in tk.TICKET_SIZES ? size : "a5", tk.getBrand(db), { copies: Number(c.req.query("copies") ?? 1), style: c.req.query("style") as tk.TicketStyle }));
 });
-// The shop logo, as set in Syncro (Admin > Account profile). Fetched once and kept in memory.
+// The shop logo: public/brand-logo.png if it is there, otherwise the one set in Syncro (fetched once).
 let logoCache: { type: string; bytes: ArrayBuffer } | null = null;
 app.get("/tickets/logo", async (c) => {
   try {
+    const own = path.join(ROOT, "public/brand-logo.png");
+    if (fs.existsSync(own)) return c.body(fs.readFileSync(own), 200, { "Content-Type": "image/png", "Cache-Control": "no-cache" });
     if (!logoCache) {
       const settings = JSON.stringify(await syncro.request("GET", "/settings"));
       const url = settings.match(/"account_logo_large":"(https?:[^"]+)"/)?.[1] ?? settings.match(/"account_logo_thumb":"(https?:[^"]+)"/)?.[1];
