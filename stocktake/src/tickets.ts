@@ -1,6 +1,7 @@
 /**
  * Shop price tickets (point of sale cards) in A4, A5, A6 and A7.
- * Everything prints on plain A4 paper: one A4, two A5, four A6 or eight A7 per sheet, with cut lines.
+ * All portrait. Everything prints on plain A4 paper: one A4, two A5, four A6 or eight A7 per sheet, with cut lines
+ * (A5 and A7 sheets print landscape so the tickets can stand upright).
  * Product name, price and barcode come from Syncro; selling points start from the Syncro / supplier
  * description and can be edited; add-ons (antivirus, set-up, screen protector...) are Syncro products too,
  * so their prices stay right. Tickets never write anything to Syncro.
@@ -18,12 +19,14 @@ import type { SyncroProduct } from "./syncro.js";
 
 /** w/h = one ticket in mm. k = text scale against A4. bullets/addons = how many fit. */
 export const TICKET_SIZES = {
-  a4: { name: "A4 (1 per sheet)", w: 210, h: 297, cols: 1, rows: 1, k: 1, bullets: 8, addons: 3, layout: "tall" },
-  a5: { name: "A5 (2 per sheet)", w: 210, h: 148.5, cols: 1, rows: 2, k: 0.74, bullets: 6, addons: 3, layout: "wide" },
-  a6: { name: "A6 (4 per sheet)", w: 105, h: 148.5, cols: 2, rows: 2, k: 0.5, bullets: 6, addons: 2, layout: "tall" },
+  // Every ticket is portrait. A5 and A7 only fit two and eight to a sheet portrait-way-up when the A4
+  // sheet is turned on its side, so those sheets print landscape ("sheet").
+  a4: { name: "A4 (1 per sheet)", w: 210, h: 297, cols: 1, rows: 1, k: 1, bullets: 8, addons: 3, layout: "tall", sheet: "portrait" },
+  a5: { name: "A5 (2 per sheet)", w: 148.5, h: 210, cols: 2, rows: 1, k: 0.74, bullets: 6, addons: 3, layout: "tall", sheet: "landscape" },
+  a6: { name: "A6 (4 per sheet)", w: 105, h: 148.5, cols: 2, rows: 2, k: 0.5, bullets: 6, addons: 2, layout: "tall", sheet: "portrait" },
   // Small tag for the label holder on the end of a slatwall hook: name, price, barcode. Its size can be set when printing.
-  hook: { name: "Slatwall hook tag", w: 70, h: 40, cols: 2, rows: 7, k: 0.3, bullets: 0, addons: 0, layout: "hook" },
-  a7: { name: "A7 (8 per sheet)", w: 105, h: 74.25, cols: 2, rows: 4, k: 0.36, bullets: 4, addons: 1, layout: "wide" },
+  hook: { name: "Slatwall hook tag", w: 70, h: 40, cols: 2, rows: 7, k: 0.3, bullets: 0, addons: 0, layout: "hook", sheet: "portrait" },
+  a7: { name: "A7 (8 per sheet)", w: 74.25, h: 105, cols: 4, rows: 2, k: 0.36, bullets: 4, addons: 1, layout: "tall", sheet: "landscape" },
 } as const;
 export type TicketSize = keyof typeof TICKET_SIZES;
 
@@ -475,22 +478,20 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
   const hookWide = f.w >= 55; // room for the logo and barcode beside the price
   const hookRoomMm = f.w - 8 - (hookWide ? 24 : 0); // less the cutting margin and padding
   const hookPricePt = Math.max(16, Math.min((f.h - 16) * 0.6 * 2.835, (hookRoomMm * 2.835) / (0.64 * longest + 1.05)));
-  // --u is 1% of a tall ticket's width (half that on wide ones), so one design scales to every size.
+  // --u is 1% of the ticket's width, so one design scales to every size.
   // Every size a customer reads is max(12pt, ...): the 12pt floor.
   const css = `
     *{box-sizing:border-box;margin:0;padding:0}
     html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
     body{font-family:Inter,"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;color:#000;background:#888}
-    @page{size:A4 portrait;margin:0}
+    @page{size:A4 ${f.sheet};margin:0}
     .noprint{padding:12px 16px;font-size:16px;background:#fff;border-bottom:1px solid #ccc;position:sticky;top:0;z-index:2}
     .noprint button{font-size:17px;padding:8px 18px;margin-left:8px}
-    .sheet{width:210mm;height:297mm;background:#fff;margin:8mm auto;display:grid;${isHook ? "padding:5mm;align-content:start;" : ""}grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
+    .sheet{width:${f.sheet === "landscape" ? 297 : 210}mm;height:${f.sheet === "landscape" ? 210 : 297}mm;background:#fff;margin:8mm auto;display:grid;${isHook ? "padding:5mm;align-content:start;" : ""}grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
     .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm;${per === 1 ? "" : "outline:.2mm dashed #999;outline-offset:-.1mm;"}}
-    .t{--u:${((f.w - pad * 2) / 100) * (f.layout === "wide" ? 0.5 : 1)}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
+    .t{--u:${(f.w - pad * 2) / 100}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
       width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;--r:calc(var(--u)*4);border-radius:var(--r)}
     .t.tall{grid-template:auto 1fr auto auto auto/1fr}
-    .t.wide{grid-template:auto 1fr auto auto/1.12fr 1fr}
-    .wide .hd,.wide .ft,.wide .xb{grid-column:1/3}.wide .buy{grid-column:2;grid-row:2;justify-content:center}.wide .mid{grid-column:1;grid-row:2}
     .hd{display:flex;align-items:center;gap:calc(var(--u)*2.5);padding:calc(var(--u)*3) calc(var(--u)*5)}
     .logo{height:max(9mm,calc(var(--u)*9.5));width:auto;max-width:40%;object-fit:contain;flex:none;display:block}
     .bn{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.12}
@@ -512,7 +513,6 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .was{font-size:max(12pt,calc(var(--u)*4));display:flex;flex-wrap:wrap;gap:calc(var(--u)*2);align-items:center;margin-bottom:calc(var(--u)*1)}
     .was em{font-style:normal;font-weight:800;padding:calc(var(--u)*.5) calc(var(--u)*2);border-radius:calc(var(--u)*1);background:var(--p);color:var(--pi)}
     .now{font-size:calc(var(--u)*25);font-weight:900;line-height:.86;letter-spacing:-.05em;display:flex;align-items:flex-start;color:var(--pt)}
-    .wide .now{font-size:calc(var(--u)*30)}
     .now sup{font-size:.42em;line-height:1;margin-top:.12em;letter-spacing:-.02em}.now .pp{margin-left:.04em}
     .now small{font-size:.32em;letter-spacing:-.02em;line-height:1.1}
     .vat{font-size:max(12pt,calc(var(--u)*3.3));font-weight:600;margin-top:calc(var(--u)*1.2)}
@@ -528,7 +528,8 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .bc{width:max(30mm,calc(var(--u)*26));flex:none;text-align:center;font-weight:400;font-size:7pt;line-height:1}
     .bc svg{width:100%;height:max(6mm,calc(var(--u)*5.5));display:block}.bc i{font-style:normal;display:block;margin-top:.5mm}
     /* small tickets show less rather than print smaller */
-    .a6 .ex i,.a7 .ex i,.a7 .ex h2,.a7 .bn i,.a7 .promise,.a7 .pc,.a6 .hd:has(.flag) .bn i{display:none}
+    .a6 .ex i,.a7 .ex i,.a7 .ex h2,.a7 .bn i,.a7 .promise,.a7 .pc,.a6 .hd:has(.flag) .bn i,.a7 .hd:has(.flag) .bn{display:none}
+    .a7 .hd:has(.flag){justify-content:space-between}
     .a6 .flag,.a7 .flag{letter-spacing:0;padding-left:calc(var(--u)*2.2);padding-right:calc(var(--u)*2.2)}
     .a7 .ft{justify-content:flex-end;padding:calc(var(--u)*1.5) calc(var(--u)*4);border-top:0}
     .a7 .bc{width:26mm}.a7 .bc svg{height:4.5mm}
@@ -561,11 +562,8 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     #cut{display:block;margin-top:8px;color:#a00000;font-weight:700}#cut[hidden]{display:none}
     /* Colour block: main colour behind the name and points */
     .block .hd,.block .mid{background:var(--p);color:var(--pi)}
-    .block .hd{padding-bottom:calc(var(--u)*1)}.block.wide .hd{padding-bottom:calc(var(--u)*3)}
+    .block .hd{padding-bottom:calc(var(--u)*1)}
     .block.tall .mid{border-radius:0 0 var(--r) var(--r)}
-    .block.wide .mid{border-radius:0 0 var(--r) 0}
-    .block.wide .hd{border-bottom-right-radius:var(--r)}
-    .wide .ex{margin-left:calc(var(--u)*3)}.wide .xb{margin-top:calc(var(--u)*3)}
     .block{--ic:${contrast(accent, primary) >= 3 ? accent : inkOn(primary)}}
     .block .ft{border-top-color:#bbb}
     /* Plain: black on white with a black frame */
@@ -573,13 +571,13 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .plain .hd{border-bottom:.6mm solid #000}
     .plain .now{color:#000}.plain .was em{background:#000;color:#fff}
     .plain .specs{gap:1.2em}.plain .specs li{background:#eceff3;border-radius:.37em;padding:.37em .44em}
-    .plain .pr{border-top:.6mm solid #000}.plain.wide .pr{border-top:0}.plain.wide .buy{border-left:.6mm solid #000}
+    .plain .pr{border-top:.6mm solid #000}
     .plain .ex,.plain .xb{background:#000;color:#fff;margin-left:calc(var(--u)*5);margin-right:calc(var(--u)*5);padding-left:calc(var(--u)*3.5);padding-right:calc(var(--u)*3.5)}
-    .plain.wide .ex{margin-left:calc(var(--u)*4);margin-right:calc(var(--u)*4)}.plain.wide .xb{margin-top:calc(var(--u)*1)}.plain{--ic:var(--pt)}
+    .plain{--ic:var(--pt)}
     .plain .ft{border-top:.6mm solid #000}
     @media print{body{background:#fff}.noprint{display:none}.sheet{margin:0}}`;
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Price tickets</title>
   <style>${css}</style></head><body>
-  <div class="noprint">${esc(f.name)}${isHook ? ` ${f.w} x ${f.h} mm (${per} per sheet)` : ""} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page"), with background graphics on${per > 1 ? ", then cut along the dashed lines" : ""}.
+  <div class="noprint">${esc(f.name)}${isHook ? ` ${f.w} x ${f.h} mm (${per} per sheet)` : ""} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page")${f.sheet === "landscape" ? ", with the paper set to landscape (the tickets themselves stand upright)" : ""}, with background graphics on${per > 1 ? ", then cut along the dashed lines" : ""}.
   <button onclick="print()">Print</button><span id="cut" hidden></span></div>${sheets.join("")}<script>${FIT_SCRIPT}</script></body></html>`;
 }

@@ -59,7 +59,9 @@ describe("price tickets", () => {
       const html = tk.ticketPage(tickets, size, brand, { copies: 5 }); // 10 tickets
       expect(count(html, /class="cell"/g)).toBe(10);
       expect(count(html, /class="sheet"/g)).toBe(Math.ceil(10 / per));
-      expect(html).toContain("size:A4 portrait");
+      // every ticket stands upright; A5 and A7 need the sheet turned on its side to fit 2 and 8
+      expect(html).toContain(size === "a5" || size === "a7" ? "size:A4 landscape" : "size:A4 portrait");
+      expect(html).toContain(`class="t block tall ${size}"`);
     }
     const html = tk.ticketPage(tickets, "a5", brand);
     expect(html).toContain("Test &lt;Shop&gt;");
@@ -67,8 +69,8 @@ describe("price tickets", () => {
     expect(html).toContain("--p:#ffcc00;--pi:#000000;--a:#003366;--ai:#ffffff;--pt:#000000");
     expect(html).toContain("Save £50");
     expect(html).toContain("+£35");
-    expect(tk.ticketPage(tickets, "a5", brand, { style: "plain" })).toContain('class="t plain wide a5"');
-    expect(tk.ticketPage(tickets, "a5", brand, { style: "nope" as any })).toContain('class="t block wide a5"');
+    expect(tk.ticketPage(tickets, "a5", brand, { style: "plain" })).toContain('class="t plain tall a5"');
+    expect(tk.ticketPage(tickets, "a5", brand, { style: "nope" as any })).toContain('class="t block tall a5"');
     expect(html).toContain("inc VAT");
   });
 
@@ -90,7 +92,7 @@ describe("price tickets", () => {
     // every text size except the big price and the block that scales to fit has the 12pt (or larger) floor
     const sizes = [...html.matchAll(/font-size:([^;}]+)/g)].map((m) => m[1]!);
     const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^min\(\d+(\.\d)?pt,95cqh\)$/.test(s) && !/^(\.\d+em|[67]pt|1[67]px|(1[2-9]|[2-9]\d)(\.\d)?pt)$/.test(s));
-    expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*30)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
+    expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
   });
 
   it("picks an icon for each point, a model code and the accessories bar", () => {
