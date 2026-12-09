@@ -121,8 +121,14 @@ export class SyncroClient {
     return r.product ?? (r as unknown as SyncroProduct);
   }
 
+  /**
+   * Syncro quirk (checked live, Dec 2026): any product PUT that leaves out maintain_stock switches
+   * stock tracking OFF. So every update sends the product's current setting unless it's changing it.
+   */
   async updateProduct(id: number, fields: Record<string, unknown>): Promise<SyncroProduct> {
-    const r = await this.request<{ product: SyncroProduct }>("PUT", `/products/${id}`, fields);
+    const body = { ...fields };
+    if (!("maintain_stock" in body)) body.maintain_stock = Boolean((await this.getProduct(id)).maintain_stock);
+    const r = await this.request<{ product: SyncroProduct }>("PUT", `/products/${id}`, body);
     return r.product ?? (r as unknown as SyncroProduct);
   }
 
