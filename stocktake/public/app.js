@@ -495,7 +495,7 @@ async function loadReview() {
     $("#unscannedCount").textContent = r.unscanned.filter((p) => p.in_scope).length;
     const inScope = r.areas.filter((a) => a.inScope);
     const outside = r.areas.filter((a) => !a.inScope).reduce((n, a) => n + a.remaining, 0);
-    $("#areas").innerHTML = r.wholeShop ? '<li class="muted">No "Counting in" area was set, so this covers the whole shop.</li>' : inScope.map((a) => `<li><span class="grow">${esc(a.area)}</span><span class="muted">${a.counted} counted</span>&nbsp;·&nbsp;${a.remaining ? `<b>${a.remaining} not yet</b>` : '<span class="badge ok">done</span>'}</li>`).join("")
+    $("#areas").innerHTML = r.wholeShop ? '<li class="muted">No "Counting in" area was set, so this list covers the whole shop.</li>' : inScope.map((a) => `<li><span class="grow">${esc(a.area)}</span><span class="muted">${a.counted} counted</span>&nbsp;·&nbsp;${a.remaining ? `<b>${a.remaining} not yet</b>` : '<span class="badge ok">done</span>'}</li>`).join("")
       + (outside ? `<li class="muted">${outside} product${outside > 1 ? "s" : ""} elsewhere in the shop (not part of this stock take): listed at the bottom, not ticked</li>` : "");
     let lastArea = null;
     $("#unscanned").innerHTML = r.unscanned.map((p) => {
@@ -592,7 +592,7 @@ $("#btnRefreshReview").onclick = async () => {
   await refresh(); loadReview();
 };
 $("#btnFinish").onclick = async () => {
-  if (!confirm("Finish this stock take? You can still undo changes from the log, but scans will start a new stock take.")) return;
+  if (!confirm("Finish this stock take?\n\nNothing in Syncro changes, and the ticks above are not used. Your next scan starts a new stock take. Undo still works from the log.")) return;
   await api("/api/session/finish", {});
   await refresh(); go("scan");
 };
