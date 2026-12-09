@@ -65,6 +65,7 @@ function editor(t) {
       <label>Model / part code (optional) <input class="eCode" maxlength="30" placeholder="e.g. 83A100H9UK" value="${esc(d.code ?? "")}"></label>
       <label class="row" style="align-self:end"><input type="checkbox" class="eExtras" ${d.extras ? "checked" : ""} style="width:auto"> Show the accessories bar</label>
     </div>
+    <label>Size when its display area is printed <select class="eSize">${[["", "Decide for me (A5 for big items, A6 for the rest)"], ["a4", "A4"], ["a5", "A5"], ["a6", "A6"], ["a7", "A7"]].map(([v, n]) => `<option value="${v}" ${(d.size || "") === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>
     <div class="small muted">Only put a "was" price if you really sold it at that price recently.</div>
     <div style="margin-top:8px"><b>Add-ons on this ticket</b> <span class="muted small">(A4 and A5 show 3, A6 2, A7 1, in this order)</span>
       ${state.addons.filter((a) => !a.missing && a.id !== t.id).map((a) => `<label class="row"><input type="checkbox" class="eAddon" value="${a.id}" ${d.addons.includes(a.id) ? "checked" : ""} style="width:auto"> ${esc(a.label)} <span class="muted">+ ${money(a.price)}</span></label>`).join("") || `<div class="muted small">No add-ons set up yet. Add some under "Add-ons you offer".</div>`}
@@ -80,6 +81,7 @@ const readEditor = (li) => ({
   was: $(".eWas", li).value.trim() === "" ? null : Number($(".eWas", li).value.replace(/[£,\s]/g, "")),
   code: $(".eCode", li).value,
   extras: $(".eExtras", li).checked,
+  size: $(".eSize", li).value,
   // keep the add-on list order (the order they print in)
   addons: [...li.querySelectorAll(".eAddon:checked")].map((c) => Number(c.value)),
 });
@@ -195,6 +197,9 @@ $("#swatches").addEventListener("click", (ev) => { const c = ev.target.dataset.c
 $("#btnPrint").onclick = () => run(async () => {
   const ids = state.tickets.filter((t) => ticked.has(t.id) && !t.gone).map((t) => t.id);
   if (!ids.length) return toast("Tick the tickets to print first");
+  await printTickets(ids, $("#size").value, parseInt($("#copies").value, 10) || 1);
+});
+async function printTickets(ids, size, copies = 1) {
   const win = window.open("", "_blank"); // opened straight away so the browser doesn't block it
   try { win.document.write("<p style='font:18px system-ui;padding:24px'>Checking today's prices in Syncro…</p>"); } catch { /* blocked: carry on in this tab */ }
   try {
@@ -202,14 +207,49 @@ $("#btnPrint").onclick = () => run(async () => {
     await api("/api/tickets/printed", { ids });
     state = await api("/api/tickets");
   } catch (e) { win?.close(); throw e; }
-  const url = `/tickets/print?ids=${ids.join(",")}&size=${$("#size").value}&style=${$("#style").value}${hookQuery()}&copies=${parseInt($("#copies").value, 10) || 1}`;
+  const url = `/tickets/print?ids=${ids.join(",")}&size=${size}&style=${$("#style").value}${hookQuery(size)}&copies=${copies}`;
   if (win) win.location = url; else location.href = url;
   render();
-});
-const hookQuery = () => ($("#size").value === "hook" ? `&hw=${Number($("#hw").value) || 70}&hh=${Number($("#hh").value) || 40}` : "");
+}
+const hookQuery = (size = $("#size").value) => (size === "hook" ? `&hw=${Number($("#hw").value) || 70}&hh=${Number($("#hh").value) || 40}` : "");
 const showHook = () => { $("#hookDims").hidden = $("#size").value !== "hook"; };
 $("#size").onchange = () => { showHook(); try { localStorage.setItem("st.ticketSize", $("#size").value); } catch { /* private mode */ } };
 for (const id of ["hw", "hh"]) $("#" + id).onchange = () => { try { localStorage.setItem("st." + id, $("#" + id).value); } catch { /* private mode */ } };
+
+// ---------------- whole areas ----------------
+let areas = [], kinds = {};
+const SIZE_WORDS = { a4: "A4", a5: "A5", a6: "A6", a7: "A7", hook: "hook tags" };
+function renderAreas() {
+  const cur = $("#area").value;
+  $("#area").innerHTML = areas.length ? areas.map((a) => `<option value="${esc(a.name)}">${esc(a.name)} (${a.inStock} in stock)</option>`).join("") : `<option value="">No locations set in Syncro yet</option>`;
+  if (areas.some((a) => a.name === cur)) $("#area").value = cur;
+  showArea();
+}
+function showArea() {
+  const a = areas.find((x) => x.name === $("#area").value);
+  $("#areaKind").innerHTML = `<option value="">Choose…</option>` + Object.entries(kinds).map(([k, n]) => `<option value="${k}">${esc(n)}</option>`).join("");
+  $("#areaKind").value = a?.kind || "";
+  $("#areaNote").textContent = !a ? "" : !a.kind ? "Choose how this area is ticketed. It's remembered for next time." : a.guessed ? "Guessed from the area's name. Change it if that's wrong; it's remembered." : "";
+  $("#areaPlan").innerHTML = "";
+}
+$("#area").onchange = showArea;
+$("#areaKind").onchange = () => run(async () => {
+  ({ areas, kinds } = await api("/api/tickets/area/kind", { area: $("#area").value, kind: $("#areaKind").value }));
+  renderAreas();
+});
+$("#btnArea").onclick = () => run(async () => {
+  const area = $("#area").value;
+  const r = await api("/api/tickets/area/prepare", { area });
+  state = r; render();
+  if (r.kind === "none") { $("#areaPlan").innerHTML = `<li class="muted">This area is set to no tickets.</li>`; return; }
+  if (!r.groups.length) { $("#areaPlan").innerHTML = `<li class="muted">Nothing in stock in this area.</li>`; return; }
+  $("#areaPlan").innerHTML = (r.added ? `<li class="muted small">${r.added} new ticket(s) added to your list below. Check the wording before printing if you like.</li>` : "") +
+    r.groups.map((g, i) => `<li class="row"><b style="flex:1">${g.ids.length} × ${SIZE_WORDS[g.size]}</b><button class="primary btnAreaPrint" data-i="${i}">Print</button></li>`).join("");
+  $("#areaPlan").onclick = (ev) => {
+    const b = ev.target.closest(".btnAreaPrint");
+    if (b) run(() => printTickets(r.groups[Number(b.dataset.i)].ids, r.groups[Number(b.dataset.i)].size));
+  };
+});
 
 // ---------------- start ----------------
 (async () => {
@@ -224,4 +264,5 @@ for (const id of ["hw", "hh"]) $("#" + id).onchange = () => { try { localStorage
   try { $("#style").value = localStorage.getItem("st.ticketStyle") || "block"; } catch { /* private mode */ }
   $("#style").onchange = () => { try { localStorage.setItem("st.ticketStyle", $("#style").value); } catch { /* private mode */ } };
   render(); renderAddons(); renderBrand();
+  await run(async () => { ({ areas, kinds } = await api("/api/tickets/areas")); renderAreas(); });
 })();

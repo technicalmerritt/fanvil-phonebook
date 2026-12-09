@@ -113,6 +113,41 @@ describe("price tickets", () => {
     expect(tk.ticketPage([tk.viewTicket(db, tk.getTicket(db, 1)!)], "a7", tk.getBrand(db), {})).not.toContain('<div class="xb">');
   });
 
+  it("knows which areas get hook tags, display tickets or none", () => {
+    // the shop's real Syncro locations
+    expect(tk.guessAreaKind("frot slat wall")).toBe("hook");
+    expect(tk.guessAreaKind("back wall")).toBe("hook");
+    expect(tk.guessAreaKind("display")).toBe("display");
+    expect(tk.guessAreaKind("Phone screen/battery draw")).toBe("none");
+    expect(tk.guessAreaKind("Behend the counter")).toBe("none");
+    expect(tk.guessAreaKind("Ladder rack")).toBe(""); // not obvious: asks
+    expect(tk.displaySize({ name: "GS27IDPHA", description: "", product_category: "Monitors", price_retail: 134.99 })).toBe("a5");
+    expect(tk.displaySize({ name: "S4-516H", description: "", product_category: "System Builds", price_retail: 889.99 })).toBe("a5");
+    expect(tk.displaySize({ name: "KG986W", description: "Wireless keyboard", product_category: "Keyboard", price_retail: 52.99 })).toBe("a6");
+  });
+
+  it("gets a whole area ready, sized per product, keeping edits", () => {
+    const db = setup();
+    upsertProduct(db, fakeProduct(1, { name: "GS27IDPHA", product_category: "Monitors", price_retail: 134.99, quantity: 2, physical_location: "display" }));
+    upsertProduct(db, fakeProduct(3, { name: "KG986W", product_category: "Keyboard", price_retail: 52.99, quantity: 2, physical_location: "Display " }));
+    upsertProduct(db, fakeProduct(4, { name: "Mouse", price_retail: 9.99, quantity: 0, physical_location: "display" })); // none in stock
+    upsertProduct(db, fakeProduct(5, { name: "HDMI-2.1-2M", product_category: "Cables", price_retail: 14.99, quantity: 1, physical_location: "back wall" }));
+    upsertProduct(db, fakeProduct(6, { name: "Ladder thing", price_retail: 5, quantity: 1, physical_location: "Ladder rack" }));
+    tk.saveTicket(db, 3, { headline: "My own words", size: "a4" });
+    const areas = tk.listAreas(db);
+    expect(areas.map((a) => [a.name, a.inStock, a.kind])).toEqual([["display", 2, "display"], ["back wall", 1, "hook"], ["Ladder rack", 1, ""]]);
+    const d = tk.prepareArea(db, "DISPLAY");
+    expect(d.groups).toEqual([{ size: "a4", ids: [3] }, { size: "a5", ids: [1] }]);
+    expect(d.added).toBe(1);
+    expect(tk.getTicket(db, 3)!.data.headline).toBe("My own words");
+    expect(tk.prepareArea(db, "back wall").groups).toEqual([{ size: "hook", ids: [5] }]);
+    expect(() => tk.prepareArea(db, "Ladder rack")).toThrow(/Choose/);
+    tk.saveAreaKind(db, "ladder RACK", "a6");
+    expect(tk.prepareArea(db, "Ladder rack").groups).toEqual([{ size: "a6", ids: [6] }]);
+    tk.saveAreaKind(db, "back wall", "none");
+    expect(tk.prepareArea(db, "back wall").groups).toEqual([]);
+  });
+
   it("prints slatwall hook tags at the size asked for", () => {
     const db = setup();
     tk.saveTicket(db, 1, {});

@@ -276,6 +276,16 @@ app.post("/api/tickets/save", api(async (c) => {
 app.post("/api/tickets/remove", api(async (c) => (tk.removeTicket(db, Number((await body(c)).productId)), ticketState())));
 app.post("/api/tickets/brand", api(async (c) => (tk.saveBrand(db, await body(c)), ticketState())));
 app.post("/api/tickets/addons", api(async (c) => (tk.saveAddOns(db, (await body(c)).addons), ticketState())));
+app.get("/api/tickets/areas", api(async () => ({ areas: tk.listAreas(db), kinds: tk.AREA_KINDS })));
+app.post("/api/tickets/area/kind", api(async (c) => {
+  const b = await body(c);
+  tk.saveAreaKind(db, String(b.area ?? ""), String(b.kind ?? ""));
+  return { areas: tk.listAreas(db), kinds: tk.AREA_KINDS };
+}));
+app.post("/api/tickets/area/prepare", api(async (c) => {
+  const plan = tk.prepareArea(db, String((await body(c)).area ?? ""));
+  return { ...plan, ...ticketState() };
+}));
 app.post("/api/tickets/refresh", api(async (c) => {
   // Re-reads prices for the tickets and add-ons from Syncro before printing.
   const ids = new Set<number>([...((await body(c)).ids ?? []).map(Number), ...tk.getAddOns(db).map((a) => a.id)]);

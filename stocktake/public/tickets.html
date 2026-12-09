@@ -27,7 +27,19 @@
   </header>
   <main>
     <div class="card">
-      <h2>1. Add products</h2>
+      <h2>Print a whole area</h2>
+      <p class="muted small">Areas are the <b>Location</b> on each product in Syncro. Everything in stock there gets a ticket, sized for the area. Tickets you've already edited keep your wording.</p>
+      <div class="row">
+        <label style="flex:1">Area <select id="area"></select></label>
+        <label style="flex:1">Tickets for this area <select id="areaKind"></select></label>
+      </div>
+      <div id="areaNote" class="muted small"></div>
+      <button id="btnArea" class="primary" style="margin-top:8px">Get this area ready</button>
+      <ul id="areaPlan" class="list"></ul>
+    </div>
+
+    <div class="card">
+      <h2>1. Or add products one by one</h2>
       <input id="q" placeholder="Search Syncro: name, part code or barcode" autocapitalize="off" spellcheck="false">
       <ul id="hits" class="list"></ul>
     </div>

@@ -133,6 +133,7 @@ export interface TicketData {
   was: number | null; // old price, shown struck through when higher than the price now
   code?: string; // maker's part code / model number, printed small under the name
   extras?: boolean; // show the "ask about accessories" bar
+  size?: "" | "a4" | "a5" | "a6" | "a7"; // size when printed with a display area ("" = decide from the product)
   addons: number[]; // Syncro product ids from the add-on list
 }
 export interface TicketRow {
@@ -183,6 +184,7 @@ function cleanData(d: Partial<TicketData> | undefined, fallback: TicketData): Ti
     was: was !== null && Number.isFinite(was) && was > 0 ? was : null,
     code: text(d.code ?? fallback.code ?? "", 30),
     extras: Boolean(d.extras ?? fallback.extras ?? false),
+    size: (["a4", "a5", "a6", "a7"] as const).find((x) => x === (d.size ?? fallback.size)) ?? "",
     addons: (Array.isArray(d.addons) ? d.addons : fallback.addons).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 6),
   };
 }
@@ -234,6 +236,90 @@ export function saveTicket(db: DB, productId: number, data: Partial<TicketData>,
      ON CONFLICT(product_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
   ).run(productId, JSON.stringify(clean), now());
   return clean;
+}
+
+// ---------------- areas ----------------
+
+/**
+ * How an area of the shop is ticketed. Areas are Syncro's "physical location" on each product.
+ * hook = slatwall hook tags; display = A5 for computers, monitors and anything £100 or more, A6 for the rest
+ * (a ticket can be set to A4 by hand); none = out of customers' sight, no tickets.
+ */
+export const AREA_KINDS = {
+  hook: "Hook tags (slatwall)",
+  display: "Display: A5 for big items, A6 for the rest",
+  a4: "A4 for everything",
+  a5: "A5 for everything",
+  a6: "A6 for everything",
+  a7: "A7 for everything",
+  none: "No tickets (not on the shop floor)",
+} as const;
+export type AreaKind = keyof typeof AREA_KINDS;
+export type PrintSize = Exclude<AreaKind, "display" | "none">;
+
+/** A first guess from the area's name, so the usual areas need no setting up. "" = ask. */
+export function guessAreaKind(area: string): AreaKind | "" {
+  const a = area.toLowerCase();
+  if (/draw|counter|behind|behend|back ?room|stock ?room|store ?room|office|workshop|repair/.test(a)) return "none";
+  if (/slat|wall|hook|peg|euro/.test(a)) return "hook";
+  if (/display|window|table|cabinet|shelf|shelves/.test(a)) return "display";
+  return "";
+}
+
+const areaKey = (s: string) => s.trim().toLowerCase();
+function savedAreas(db: DB): Record<string, AreaKind> {
+  try { return JSON.parse(kvGet(db, "ticket_areas") ?? "{}"); } catch { return {}; }
+}
+export function saveAreaKind(db: DB, area: string, kind: string) {
+  if (!area.trim()) throw new Error("Pick an area");
+  const all = savedAreas(db);
+  if (kind in AREA_KINDS) all[areaKey(area)] = kind as AreaKind;
+  else delete all[areaKey(area)];
+  kvSet(db, "ticket_areas", JSON.stringify(all));
+}
+
+export interface Area { name: string; kind: AreaKind | ""; guessed: boolean; inStock: number }
+/** Every location used in Syncro, with how many products there are in stock. */
+export function listAreas(db: DB): Area[] {
+  const rows = db.prepare(
+    `SELECT trim(physical_location) AS name, sum(CASE WHEN quantity > 0 THEN 1 ELSE 0 END) AS inStock
+     FROM products WHERE disabled = 0 AND trim(physical_location) <> '' GROUP BY lower(trim(physical_location)) ORDER BY inStock DESC, lower(name)`,
+  ).all() as { name: string; inStock: number }[];
+  const saved = savedAreas(db);
+  return rows.map((r) => {
+    const set = saved[areaKey(r.name)];
+    return { name: r.name, inStock: r.inStock, kind: set ?? guessAreaKind(r.name), guessed: !set };
+  });
+}
+
+const BIG = /laptop|notebook|desktop|\bpcs?\b|computer|tower|all-in-one|chromebook|macbook|imac|tablet|ipad|monitor|system build|printer|tv\b|television/i;
+/** On a display: A5 for computers, monitors and anything £100 or more, A6 for the rest. */
+export function displaySize(p: Pick<ProductRow, "name" | "description" | "product_category" | "price_retail">): "a5" | "a6" {
+  return (p.price_retail ?? 0) >= 100 || BIG.test(`${p.product_category ?? ""} ${p.name} ${p.description}`) ? "a5" : "a6";
+}
+
+/**
+ * Gets every in-stock product in an area ready to print: makes a ticket for any that has none (edits on
+ * existing tickets are kept) and sorts them by the size each one prints at.
+ */
+export function prepareArea(db: DB, area: string): { kind: AreaKind | ""; groups: { size: PrintSize; ids: number[] }[]; added: number } {
+  const a = listAreas(db).find((x) => areaKey(x.name) === areaKey(area));
+  if (!a) throw new Error("No products in Syncro have that location");
+  if (!a.kind) throw new Error(`Choose how "${a.name}" is ticketed first`);
+  if (a.kind === "none") return { kind: a.kind, groups: [], added: 0 };
+  const products = db.prepare(
+    "SELECT * FROM products WHERE disabled = 0 AND quantity > 0 AND lower(trim(physical_location)) = ? ORDER BY name",
+  ).all(areaKey(area)) as unknown as ProductRow[];
+  const groups = new Map<PrintSize, number[]>();
+  let added = 0;
+  for (const p of products) {
+    let t = getTicket(db, p.id);
+    if (!t) { saveTicket(db, p.id, {}, draftTicket(db, p)); t = getTicket(db, p.id)!; added++; }
+    const size: PrintSize = a.kind === "display" ? t.data.size || displaySize(p) : a.kind;
+    groups.set(size, [...(groups.get(size) ?? []), p.id]);
+  }
+  const order: PrintSize[] = ["a4", "a5", "a6", "a7", "hook"];
+  return { kind: a.kind, added, groups: order.filter((s) => groups.has(s)).map((size) => ({ size, ids: groups.get(size)! })) };
 }
 
 export const removeTicket = (db: DB, productId: number) => void db.prepare("DELETE FROM tickets WHERE product_id = ?").run(productId);
