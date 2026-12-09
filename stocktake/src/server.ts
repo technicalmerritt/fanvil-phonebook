@@ -254,6 +254,9 @@ const ticketState = () => ({
   sizes: Object.entries(tk.TICKET_SIZES).map(([key, v]) => ({ key, name: v.name })),
   styles: Object.entries(tk.TICKET_STYLES).map(([key, name]) => ({ key, name })),
   ai: Boolean(cfg.ai.apiKey),
+  themes: Object.entries(tk.THEMES).map(([key, t]) => ({ key, name: t.name, text: t.text })),
+  themeOn: Boolean(tk.activeTheme(tk.getBrand(db))),
+  deals: tk.DEAL_PRESETS,
 });
 app.get("/api/tickets", api(() => ticketState()));
 app.post("/api/tickets/add", api(async (c) => {
@@ -271,6 +274,12 @@ app.post("/api/tickets/add", api(async (c) => {
 app.post("/api/tickets/save", api(async (c) => {
   const b = await body(c);
   tk.saveTicket(db, Number(b.productId), b.data ?? {});
+  return ticketState();
+}));
+app.post("/api/tickets/banner", api(async (c) => {
+  // Puts a deal banner on (or takes it off) every ticked ticket at once.
+  const b = await body(c);
+  for (const id of (b.ids ?? []).map(Number)) if (tk.getTicket(db, id)) tk.saveTicket(db, id, { banner: String(b.banner ?? "") });
   return ticketState();
 }));
 app.post("/api/tickets/remove", api(async (c) => (tk.removeTicket(db, Number((await body(c)).productId)), ticketState())));

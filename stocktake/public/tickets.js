@@ -37,6 +37,7 @@ function render() {
     else if (!t.printedAt) notes.push(`<span class="badge">Not printed yet</span>`);
     else notes.push(`<span class="badge ok">Printed ${new Date(t.printedAt).toLocaleDateString("en-GB")}</span>`);
     if (t.quantity <= 0) notes.push(`<span class="badge">None in stock</span>`);
+    if (t.data.banner) notes.push(`<span class="badge warn">${esc(t.data.banner)}</span>`);
     return `<li class="tk" data-id="${t.id}">
       <input type="checkbox" class="pick" ${ticked.has(t.id) ? "checked" : ""} ${t.gone ? "disabled" : ""}>
       <div class="grow"><div class="name"><b>${esc(t.data.headline)}</b></div>
@@ -65,6 +66,7 @@ function editor(t) {
       <label>Model / part code (optional) <input class="eCode" maxlength="30" placeholder="e.g. 83A100H9UK" value="${esc(d.code ?? "")}"></label>
       <label class="row" style="align-self:end"><input type="checkbox" class="eExtras" ${d.extras ? "checked" : ""} style="width:auto"> Show the accessories bar</label>
     </div>
+    <label>Deal banner (leave blank for none) <input class="eBanner" list="dealList" maxlength="24" placeholder="e.g. SALE" value="${esc(d.banner ?? "")}"></label>
     <label>Size when its display area is printed <select class="eSize">${[["", "Decide for me (A5 for big items, A6 for the rest)"], ["a4", "A4"], ["a5", "A5"], ["a6", "A6"], ["a7", "A7"]].map(([v, n]) => `<option value="${v}" ${(d.size || "") === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>
     <div class="small muted">Only put a "was" price if you really sold it at that price recently.</div>
     <div style="margin-top:8px"><b>Add-ons on this ticket</b> <span class="muted small">(A4 and A5 show 3, A6 2, A7 1, in this order)</span>
@@ -82,6 +84,7 @@ const readEditor = (li) => ({
   code: $(".eCode", li).value,
   extras: $(".eExtras", li).checked,
   size: $(".eSize", li).value,
+  banner: $(".eBanner", li).value,
   // keep the add-on list order (the order they print in)
   addons: [...li.querySelectorAll(".eAddon:checked")].map((c) => Number(c.value)),
 });
@@ -216,6 +219,34 @@ const showHook = () => { $("#hookDims").hidden = $("#size").value !== "hook"; };
 $("#size").onchange = () => { showHook(); try { localStorage.setItem("st.ticketSize", $("#size").value); } catch { /* private mode */ } };
 for (const id of ["hw", "hh"]) $("#" + id).onchange = () => { try { localStorage.setItem("st." + id, $("#" + id).value); } catch { /* private mode */ } };
 
+// ---------------- deal banners and seasonal theme ----------------
+const tickedIds = () => state.tickets.filter((t) => ticked.has(t.id)).map((t) => t.id);
+const setBanner = (banner) => run(async () => {
+  const ids = tickedIds();
+  if (!ids.length) return toast("Tick the tickets first");
+  state = await api("/api/tickets/banner", { ids, banner }); render();
+  toast(banner ? `"${banner}" banner on ${ids.length} ticket(s)` : `Banner taken off ${ids.length} ticket(s)`);
+});
+$("#btnBanner").onclick = () => { const b = $("#bulkBanner").value.trim(); if (!b) return toast("Type or pick the banner words first"); setBanner(b); };
+$("#btnNoBanner").onclick = () => setBanner("");
+function renderTheme() {
+  const b = state.brand;
+  $("#dealList").innerHTML = (state.deals || []).map((d) => `<option value="${esc(d)}">`).join("");
+  $("#theme").innerHTML = `<option value="">None</option>` + state.themes.map((t) => `<option value="${t.key}">${esc(t.name)}</option>`).join("");
+  $("#theme").value = b.theme || "";
+  $("#themeText").value = b.themeText || "";
+  $("#themeUntil").value = b.themeUntil || "";
+  showThemeWords();
+  const t = state.themes.find((x) => x.key === b.theme);
+  $("#themeNow").textContent = !t ? "(off)" : state.themeOn ? `(${t.name} is on${b.themeUntil ? ` until ${new Date(b.themeUntil).toLocaleDateString("en-GB")}` : ""})` : `(${t.name} ended)`;
+}
+function showThemeWords() { const t = state.themes.find((x) => x.key === $("#theme").value); $("#themeText").placeholder = t ? t.text : "Pick a theme first"; }
+$("#theme").onchange = () => { $("#themeText").value = ""; showThemeWords(); };
+$("#btnSaveTheme").onclick = () => run(async () => {
+  state = await api("/api/tickets/brand", { theme: $("#theme").value, themeText: $("#themeText").value, themeUntil: $("#themeUntil").value });
+  renderTheme(); toast($("#theme").value ? "Theme saved. It's on every ticket you print from now." : "Theme off");
+});
+
 // ---------------- whole areas ----------------
 let areas = [], kinds = {};
 const SIZE_WORDS = { a4: "A4", a5: "A5", a6: "A6", a7: "A7", hook: "hook tags" };
@@ -263,6 +294,6 @@ $("#btnArea").onclick = () => run(async () => {
   $("#style").innerHTML = state.styles.map((s) => `<option value="${s.key}">${esc(s.name)}</option>`).join("");
   try { $("#style").value = localStorage.getItem("st.ticketStyle") || "block"; } catch { /* private mode */ }
   $("#style").onchange = () => { try { localStorage.setItem("st.ticketStyle", $("#style").value); } catch { /* private mode */ } };
-  render(); renderAddons(); renderBrand();
+  render(); renderAddons(); renderBrand(); renderTheme();
   await run(async () => { ({ areas, kinds } = await api("/api/tickets/areas")); renderAreas(); });
 })();

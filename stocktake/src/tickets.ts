@@ -41,6 +41,9 @@ export interface Brand {
   primary: string; // header band and price
   accent: string; // flags, ticks, add-on box
   logo: boolean; // show the Syncro account logo
+  theme: string; // seasonal theme key from THEMES, "" for none
+  themeText: string; // line on the theme band; blank = the theme's own words
+  themeUntil: string; // yyyy-mm-dd: the theme switches itself off after this day; blank = until turned off
 }
 export const DEFAULT_BRAND: Brand = {
   name: "Technical Merritt",
@@ -51,6 +54,9 @@ export const DEFAULT_BRAND: Brand = {
   primary: "#193660", // navy and orange from the shop logo
   accent: "#ff6600",
   logo: true,
+  theme: "",
+  themeText: "",
+  themeUntil: "",
 };
 /** Used only until colours have been picked from the logo or typed in. */
 const FALLBACK = { primary: "#193660", accent: "#ff6600" };
@@ -74,10 +80,51 @@ export function saveBrand(db: DB, b: Partial<Brand>): Brand {
     primary: b.primary !== undefined ? hex(b.primary, "") : cur.primary,
     accent: b.accent !== undefined ? hex(b.accent, "") : cur.accent,
     logo: b.logo !== undefined ? Boolean(b.logo) : cur.logo,
+    theme: b.theme !== undefined ? (b.theme in THEMES ? b.theme : "") : cur.theme,
+    themeText: b.themeText !== undefined ? text(b.themeText, 40) : cur.themeText,
+    themeUntil: b.themeUntil !== undefined ? (/^\d{4}-\d{2}-\d{2}$/.test(String(b.themeUntil)) ? String(b.themeUntil) : "") : cur.themeUntil,
   };
   kvSet(db, "ticket_brand", JSON.stringify(next));
   return next;
 }
+
+// ---------------- seasonal themes ----------------
+
+const MOTIFS = {
+  snow: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9 4l3 3 3-3M9 20l3-3 3 3"/>',
+  star: '<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z"/>',
+  spark: '<path d="M12 2v6M12 16v6M2 12h6M16 12h6M5 5l3.5 3.5M15.5 15.5L19 19M19 5l-3.5 3.5M8.5 15.5L5 19"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  egg: '<path d="M12 2.5c-4 0-7 6.5-7 11a7 7 0 0 0 14 0c0-4.5-3-11-7-11z"/><path d="M5.5 12l3-2 3 2 3-2 3 2"/>',
+  sun: '<circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M19.4 4.6l-2.1 2.1M6.7 17.3l-2.1 2.1"/>',
+  book: '<path d="M3 5.5C6 4 9 4 12 6c3-2 6-2 9-.5V19c-3-1.5-6-1.5-9 .5-3-2-6-2-9-.5z"/><path d="M12 6v13.5"/>',
+  moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+};
+/**
+ * Seasonal looks. band = the strip across the top of every ticket; accent = flags, add-on box and hook tag
+ * band while the theme is on. Every colour is dark or light enough for black or white text at 7:1.
+ */
+export const THEMES: Record<string, { name: string; band: string; accent: string; text: string; motif: keyof typeof MOTIFS }> = {
+  christmas: { name: "Christmas", band: "#a4001b", accent: "#075a30", text: "Merry Christmas", motif: "snow" },
+  blackfriday: { name: "Black Friday", band: "#000000", accent: "#ffd400", text: "Black Friday deals", motif: "star" },
+  newyear: { name: "New Year sale", band: "#14213d", accent: "#fca311", text: "New Year sale", motif: "spark" },
+  valentines: { name: "Valentine's Day", band: "#8a0a1e", accent: "#ffb3c1", text: "Valentine's gifts", motif: "heart" },
+  easter: { name: "Easter", band: "#4b1f73", accent: "#ffd23f", text: "Happy Easter", motif: "egg" },
+  summer: { name: "Summer", band: "#00505e", accent: "#ffb703", text: "Summer savings", motif: "sun" },
+  backtoschool: { name: "Back to school", band: "#22404d", accent: "#e9c46a", text: "Back to school", motif: "book" },
+  halloween: { name: "Halloween", band: "#000000", accent: "#ff6600", text: "Happy Halloween", motif: "moon" },
+};
+/** The theme to print with today, if one is on and its end date hasn't passed. */
+export function activeTheme(b: Brand, today = new Date().toISOString().slice(0, 10)) {
+  const t = THEMES[b.theme];
+  if (!t || (b.themeUntil && today > b.themeUntil)) return undefined;
+  return { ...t, text: b.themeText || t.text };
+}
+const motif = (k: keyof typeof MOTIFS) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${MOTIFS[k]}</svg>`;
+
+/** Deal banners: a deep red strip with white text, never a pale red. */
+export const DEAL_RED = "#a4161a";
+export const DEAL_PRESETS = ["SALE", "Price drop", "Clearance", "Bundle deal", "Last chance", "Black Friday deal", "Christmas offer"];
 
 // ---------------- add-ons ----------------
 
@@ -134,6 +181,7 @@ export interface TicketData {
   code?: string; // maker's part code / model number, printed small under the name
   extras?: boolean; // show the "ask about accessories" bar
   size?: "" | "a4" | "a5" | "a6" | "a7"; // size when printed with a display area ("" = decide from the product)
+  banner?: string; // deal banner across the price ("SALE", "Price drop"...), "" for none
   addons: number[]; // Syncro product ids from the add-on list
 }
 export interface TicketRow {
@@ -185,6 +233,7 @@ function cleanData(d: Partial<TicketData> | undefined, fallback: TicketData): Ti
     code: text(d.code ?? fallback.code ?? "", 30),
     extras: Boolean(d.extras ?? fallback.extras ?? false),
     size: (["a4", "a5", "a6", "a7"] as const).find((x) => x === (d.size ?? fallback.size)) ?? "",
+    banner: text(d.banner ?? fallback.banner ?? "", 24),
     addons: (Array.isArray(d.addons) ? d.addons : fallback.addons).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 6),
   };
 }
@@ -475,17 +524,19 @@ const extrasBar = (line: string) => {
   return `<div class="xb">${m ? `<b>${esc(m[1]!)}</b> ${esc(m[2]!)}` : esc(line)}</div>`;
 };
 
-function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: TicketStyle): string {
+function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: TicketStyle, theme?: ReturnType<typeof activeTheme>): string {
   const f = TICKET_SIZES[size];
   const addons = t.addons.slice(0, f.addons);
   const saving = t.data.was && t.price && t.data.was > t.price ? t.data.was - t.price : 0;
+  // the theme band is always there (empty when no theme) so the rows of the ticket never shift
   return `<div class="cell"><div class="t ${style} ${f.layout} ${size}">
+    <div class="th">${theme ? `${motif(theme.motif)}<span>${esc(theme.text)}</span>${motif(theme.motif)}` : ""}</div>
     <div class="hd">${brand.logo ? `<img class="logo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}
       <span class="bn">${brand.name ? `<b>${esc(brand.name)}</b>` : ""}${brand.tagline ? `<i>${esc(brand.tagline)}</i>` : ""}</span>
       ${t.data.flag ? `<span class="flag">${esc(t.data.flag)}</span>` : ""}</div>
     <div class="mid"><div class="fit"><h1>${esc(t.data.headline)}</h1>${t.data.code ? `<div class="pc">Model ${esc(t.data.code)}</div>` : ""}
       ${t.data.bullets.length ? `<ul class="specs">${t.data.bullets.slice(0, f.bullets).map(point).join("")}</ul>` : ""}</div></div>
-    <div class="buy">
+    <div class="buy">${t.data.banner ? `<div class="deal">${esc(t.data.banner)}</div>` : ""}
       <div class="pr">${saving ? `<div class="was">Was <s>${plain(t.data.was!)}</s><em>Save ${plain(saving)}</em></div>` : ""}
         <div class="now">${t.price ? pounds(t.price) : `<small>Ask for price</small>`}</div>${t.price ? `<div class="vat">inc VAT</div>` : ""}</div>
       ${addons.length ? `<div class="ex"><h2>Make it complete</h2>${addons.map((a) => `<div class="row"><span><b>${esc(a.label)}</b>${a.pitch ? `<i>${esc(a.pitch)}</i>` : ""}</span>${a.price ? `<em>+${plain(a.price)}</em>` : ""}</div>`).join("")}</div>` : ""}
@@ -528,10 +579,13 @@ addEventListener("load",fitTickets);if(document.fonts&&document.fonts.ready)docu
  * sitting on the band's edge, a large price, and the barcode for the till. The first selling point is the
  * smaller line under the name ("USB Stick" under "64GB USB 3.2 Gen 1").
  */
-function hookHtml(t: TicketView, style: TicketStyle, showLogo: boolean): string {
+function hookHtml(t: TicketView, style: TicketStyle, showLogo: boolean, wide: boolean): string {
+  // A deal label takes the logo's place on bigger tags (the deal matters more). On smaller ones there is no
+  // room under the name, so it goes in the name band. "wide" = it goes in the logo's place.
+  const deal = t.data.banner ? `<em class="hdeal">${esc(t.data.banner)}</em>` : "";
   const sub = (t.data.bullets[0] ?? "").split(/:\s+/)[0];
-  return `<div class="cell"><div class="hk ${style}"><div class="hn"><span>${esc(t.data.headline)}</span>${sub ? `<i>${esc(sub)}</i>` : ""}</div>
-    <div class="hb"><div class="hl">${showLogo ? `<img class="hlogo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}<span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div>
+  return `<div class="cell"><div class="hk ${style}${t.data.banner ? " hasdeal" : ""}"><div class="hn">${!wide && deal ? deal : ""}<span>${esc(t.data.headline)}</span>${sub ? `<i>${esc(sub)}</i>` : ""}</div>
+    <div class="hb"><div class="hl">${wide && deal ? deal : showLogo ? `<img class="hlogo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}<span class="bc">${barcodeSvg(t.code)}<i>${esc(t.code)}</i></span></div>
       <div class="hp"><span>${t.price ? pounds(t.price) : `<small>Ask</small>`}</span></div></div></div></div>`;
 }
 
@@ -555,9 +609,11 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
   const list = tickets.flatMap((t) => Array.from({ length: copies }, () => t));
   const per = f.cols * f.rows;
   const sheets: string[] = [];
-  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style, brand.logo && f.w >= HOOK_LOGO_MIN_W) : ticketHtml(t, size, brand, style))).join("")}</div>`);
+  const theme = activeTheme(brand);
+  const dealInColumn = isHook && f.w >= 55 && f.h >= 36; // room above the barcode for a deal label
+  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style, brand.logo && f.w >= HOOK_LOGO_MIN_W, dealInColumn) : ticketHtml(t, size, brand, style, theme))).join("")}</div>`);
   const primary = hex(brand.primary, FALLBACK.primary);
-  const accent = hex(brand.accent, FALLBACK.accent);
+  const accent = theme?.accent ?? hex(brand.accent, FALLBACK.accent);
   const pad = isHook ? 1.5 : per === 1 ? 7 : 5; // a white margin so a slightly-off cut never shows
   // Hook tags: the price is as big as the tag allows, sized so the longest price on the page still fits beside the barcode.
   const longest = Math.max(2, ...list.map((t) => (t.price ? Math.floor(t.price).toLocaleString("en-GB").length : 2)));
@@ -577,7 +633,17 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm;${per === 1 ? "" : "outline:.2mm dashed #999;outline-offset:-.1mm;"}}
     .t{--u:${(f.w - pad * 2) / 100}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
       width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;--r:calc(var(--u)*4);border-radius:var(--r)}
-    .t.tall{grid-template:auto 1fr auto auto auto/1fr}
+    .t.tall{grid-template:auto auto 1fr auto auto auto/1fr}
+    /* seasonal theme band across the top */
+    .th{--tb:${theme?.band ?? "#fff"};--ti:${inkOn(theme?.band ?? "#ffffff")};background:var(--tb);color:var(--ti);display:flex;align-items:center;justify-content:center;gap:calc(var(--u)*2);font-size:max(12pt,calc(var(--u)*3.6));font-weight:800;letter-spacing:.06em;text-transform:uppercase;line-height:1.1;text-align:center}
+    .th:not(:empty){padding:calc(var(--u)*1.8) calc(var(--u)*5)}
+    .th svg{height:1.3em;width:1.3em;flex:none}
+    /* deal banner above the price */
+    .deal{margin:calc(var(--u)*3) 0 0;border-radius:var(--r);background:${DEAL_RED};color:${inkOn(DEAL_RED)};text-align:center;font-weight:900;text-transform:uppercase;letter-spacing:.06em;font-size:max(14pt,calc(var(--u)*6.5));line-height:1.05;padding:calc(var(--u)*1.6) calc(var(--u)*4)}
+    .plain .deal{margin-left:calc(var(--u)*5);margin-right:calc(var(--u)*5)}
+    .tighter .deal{font-size:max(12pt,calc(var(--u)*4.5));padding-top:calc(var(--u)*1);padding-bottom:calc(var(--u)*1);margin-top:calc(var(--u)*2)}
+    .tight .th:not(:empty){padding-top:calc(var(--u)*1);padding-bottom:calc(var(--u)*1)}
+    .tighter .th{height:0;padding:0!important;overflow:hidden}
     .hd{display:flex;align-items:center;gap:calc(var(--u)*2.5);padding:calc(var(--u)*3) calc(var(--u)*5)}
     .logo{height:max(9mm,calc(var(--u)*9.5));width:auto;max-width:40%;object-fit:contain;flex:none;display:block}
     .bn{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.12}
@@ -634,6 +700,9 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .hl{display:${hookWide ? "flex" : "none"};flex-direction:column;justify-content:${brand.logo && f.w >= HOOK_LOGO_MIN_W ? "space-between" : "flex-end"};width:22mm;flex:none}
     .hlogo{height:${Math.min(11, f.h * 0.24).toFixed(1)}mm;width:auto;align-self:flex-start;margin-top:-${Math.min(4, f.h * 0.09).toFixed(1)}mm;background:#fff;border-radius:1.5mm;padding:.5mm}
     .hp{flex:1;font-size:min(${hookPricePt.toFixed(1)}pt,95cqh);font-weight:900;line-height:.9;letter-spacing:-.04em;display:flex;align-items:center;justify-content:flex-end;color:#000;white-space:nowrap}
+    .hn .hdeal{float:left;margin:.4mm 1.5mm 0 0;background:#fff;color:${DEAL_RED}}
+    .hdeal{font-style:normal;font-size:12pt;font-weight:800;text-transform:uppercase;letter-spacing:.03em;line-height:1.2;background:${DEAL_RED};color:${inkOn(DEAL_RED)};padding:.3mm 1.6mm;border-radius:1mm;white-space:nowrap}
+    .hl .hdeal{align-self:flex-start;margin-top:1.5mm;max-width:100%;white-space:normal;line-height:1.1;padding:.6mm 1.6mm}
     .hp>span{line-height:.9}.hp sup{font-size:.45em;line-height:1;vertical-align:top;position:relative;top:.08em}.hp small{font-size:.6em}
     .hk .bc{width:22mm;text-align:center;font-size:6pt;line-height:1}
     .hk .bc svg{width:100%;height:${f.h < 30 ? 3.5 : 4.5}mm;display:block}.hk .bc i{font-style:normal;display:${f.h < 30 ? "none" : "block"}}

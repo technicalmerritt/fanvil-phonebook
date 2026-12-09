@@ -113,6 +113,31 @@ describe("price tickets", () => {
     expect(tk.ticketPage([tk.viewTicket(db, tk.getTicket(db, 1)!)], "a7", tk.getBrand(db), {})).not.toContain('<div class="xb">');
   });
 
+  it("prints a seasonal theme and deal banners, still easy to read", () => {
+    for (const [key, t] of Object.entries(tk.THEMES)) {
+      expect(tk.contrast(t.band, tk.inkOn(t.band)), key).toBeGreaterThanOrEqual(7);
+      expect(tk.contrast(t.accent, tk.inkOn(t.accent)), key).toBeGreaterThanOrEqual(7);
+    }
+    expect(tk.contrast(tk.DEAL_RED, "#ffffff")).toBeGreaterThanOrEqual(7);
+    const db = setup();
+    tk.saveTicket(db, 1, { banner: "Price drop" });
+    tk.saveTicket(db, 2, {});
+    const plainPage = tk.ticketPage(tk.listTickets(db), "a6", tk.getBrand(db));
+    expect(plainPage).toContain('<div class="deal">Price drop</div>');
+    expect(plainPage).toContain('<div class="th"></div>'); // no theme: an empty band
+    tk.saveBrand(db, { theme: "christmas" });
+    const xmas = tk.ticketPage(tk.listTickets(db), "a6", tk.getBrand(db));
+    expect(xmas).toContain("<span>Merry Christmas</span>");
+    expect(xmas).toContain("--a:#075a30;--ai:#ffffff"); // green highlights, white text on them
+    tk.saveBrand(db, { theme: "blackfriday", themeText: "Black Friday weekend", themeUntil: "2026-11-30" });
+    expect(tk.activeTheme(tk.getBrand(db), "2026-11-30")?.text).toBe("Black Friday weekend");
+    expect(tk.activeTheme(tk.getBrand(db), "2026-12-01")).toBeUndefined(); // switched itself off
+    tk.saveBrand(db, { theme: "nonsense" });
+    expect(tk.getBrand(db).theme).toBe("");
+    const hook = tk.ticketPage(tk.listTickets(db), "hook", tk.getBrand(db));
+    expect(hook).toContain('<em class="hdeal">Price drop</em>');
+  });
+
   it("knows which areas get hook tags, display tickets or none", () => {
     // the shop's real Syncro locations
     expect(tk.guessAreaKind("frot slat wall")).toBe("hook");

@@ -48,6 +48,11 @@
       <h2>2. Your tickets (<span id="count">0</span>)</h2>
       <p class="muted small">Prices and the barcode come from Syncro each time you print. Tap <b>Edit</b> to change the wording or the add-ons. Nothing here changes Syncro.</p>
       <label class="row small"><input type="checkbox" id="tickAll" style="width:auto"> Tick / untick all</label>
+      <div class="row small">
+        <label class="row" style="margin:0">Deal banner on the ticked tickets <input id="bulkBanner" list="dealList" placeholder="e.g. SALE" maxlength="24" style="width:160px"></label>
+        <button id="btnBanner" class="small">Add banner</button><button id="btnNoBanner" class="small">Take banner off</button>
+      </div>
+      <datalist id="dealList"></datalist>
       <ul id="tickets" class="list checks"></ul>
     </div>
 
@@ -57,6 +62,15 @@
       <ul id="addons" class="list"></ul>
       <input id="aq" placeholder="Add another: search Syncro" autocapitalize="off" spellcheck="false">
       <ul id="ahits" class="list"></ul>
+    </details>
+
+    <details class="card" id="themeCard">
+      <summary><b>Seasonal theme</b> <span id="themeNow" class="muted small"></span></summary>
+      <p class="muted small">Adds a festive band across the top of every ticket and changes the highlight colour, for as long as it's on. Colours are always strong enough to read easily. Set an end date and it switches itself off.</p>
+      <label>Theme <select id="theme"></select></label>
+      <label>Words on the band <input id="themeText" maxlength="40"></label>
+      <label>Switch off after (optional) <input id="themeUntil" type="date"></label>
+      <button id="btnSaveTheme" class="primary">Save theme</button>
     </details>
 
     <details class="card" id="brandCard">
