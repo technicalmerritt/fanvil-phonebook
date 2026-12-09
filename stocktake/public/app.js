@@ -153,7 +153,7 @@ function prodHead(p) {
     <div class="small">Syncro says <b>${p.quantity}</b> in stock · ${money(p.price_retail)}</div>
     ${p.counted_this_session != null ? `<div class="small"><span class="badge ok">Counted ${p.counted_this_session} so far: this scan adds on</span></div>` : ""}
     ${p.disabled ? '<span class="badge warn">Disabled in Syncro</span>' : ""}
-    ${!p.maintain_stock ? '<span class="badge warn">Stock not tracked in Syncro</span>' : ""}</div></div>`;
+    ${!p.maintain_stock ? '<span class="badge warn">Stock not tracked in Syncro: counting it switches tracking on</span>' : ""}</div></div>`;
 }
 
 function renderFound(p, barcode) {
@@ -476,7 +476,7 @@ async function loadReview() {
     $("#createdCount").textContent = r.created.length;
     $("#created").innerHTML = r.created.map((c) => `<li><span class="grow name">${esc(title(c))}</span><span class="qty">${c.counted}</span></li>`).join("");
     renderUnpriced(r.unpriced || []);
-    const label = { price: "Prices", alias: "Extra barcode", quantity: "Quantity", create: "Created", upc: "Barcode", location: "Shelf", disable: "Switched off", serial: "Serial added" };
+    const label = { tracking: "Stock tracking on", price: "Prices", alias: "Extra barcode", quantity: "Quantity", create: "Created", upc: "Barcode", location: "Shelf", disable: "Switched off", serial: "Serial added" };
     $("#changes").innerHTML = r.changes.map((c) => `<li><span class="grow small"><b>${esc(label[c.kind] || c.kind)}</b> ${esc(c.name || `#${c.product_id}`)}<br>
       <span class="muted">${new Date(c.at).toLocaleString("en-GB")}${c.kind === "quantity" ? ` · ${esc(c.old_value)} → ${esc(c.new_value)}` : c.kind === "price" ? ` · ${priceChange(c)}` : ""}</span></span>
       ${c.undone_at ? '<span class="muted small">undone</span>' : c.kind !== "serial" ? `<button data-undo="${c.id}">Undo</button>` : ""}</li>`).join("") || '<li class="muted">No changes yet</li>';

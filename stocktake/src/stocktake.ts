@@ -11,6 +11,7 @@ import type { Config } from "./config.js";
 import { type DB, logChange, now, tx } from "./db.js";
 import {
   barcodeKey,
+  cleanBarcode,
   duplicateCandidates,
   findByBarcode,
   findTargetLocal,
@@ -177,7 +178,7 @@ function barcodePrefill(b: BarcodeInfo): Prefill {
 }
 
 export async function resolveScan(d: Deps, code: string, sessionId?: number | null): Promise<ScanResult> {
-  const barcode = code.trim();
+  const barcode = cleanBarcode(code);
   const key = barcodeKey(barcode);
   if (!key) throw new Error("Empty barcode");
 
@@ -294,6 +295,13 @@ export async function saveCount(d: Deps, inp: SaveInput): Promise<SaveResult> {
     }
   }
 
+  // Counting something means it's stock: switch Syncro's stock tracking on first, or the quantity won't hold.
+  if (!p.maintain_stock) {
+    upsertProduct(d.db, await d.syncro.updateProduct(p.id, { maintain_stock: true }));
+    changeIds.push(logChange(d.db, { session_id: session.id, product_id: p.id, kind: "tracking", old_value: false, new_value: true }));
+    warnings.push("Stock tracking was off for this product in Syncro. It's now switched on.");
+  }
+
   // Serials may already have moved Syncro's count; only set the quantity if it isn't right yet.
   const afterSerials = serials.length ? await refreshProduct(d.db, d.syncro, p.id) : p;
   if (afterSerials.quantity !== newQty) {
@@ -373,7 +381,7 @@ export async function createProduct(d: Deps, inp: CreateInput): Promise<SaveResu
   const fields: Record<string, unknown> = {
     name,
     description: (inp.description?.trim() || name).slice(0, 1000),
-    upc_code: inp.barcode?.trim() ?? "",
+    upc_code: cleanBarcode(inp.barcode),
     price_cost: inp.cost != null ? Math.round(inp.cost * 100) / 100 : 0,
     price_retail: retail != null ? Math.round(retail * 100) / 100 : 0,
     maintain_stock: true,
@@ -426,9 +434,10 @@ export async function setBarcode(d: Deps, sessionId: number | null, productId: n
   const p = await refreshProduct(d.db, d.syncro, productId);
   const clash = findByBarcode(d.db, barcode).filter((x) => x.id !== productId && !x.disabled);
   if (clash.length) throw new Error(`That barcode is already on "${clash[0].name}"`);
-  const u = await d.syncro.updateProduct(productId, { upc_code: barcode.trim() });
+  barcode = cleanBarcode(barcode);
+  const u = await d.syncro.updateProduct(productId, { upc_code: barcode });
   upsertProduct(d.db, u);
-  logChange(d.db, { session_id: sessionId, product_id: productId, kind: "upc", old_value: p.upc_raw, new_value: barcode.trim() });
+  logChange(d.db, { session_id: sessionId, product_id: productId, kind: "upc", old_value: p.upc_raw, new_value: barcode });
   return view(d.db, getProduct(d.db, productId)!, sessionId);
 }
 
@@ -444,8 +453,8 @@ export function addAliasBarcode(d: Deps, sessionId: number | null, productId: nu
   if (!p.upc_raw.trim()) throw new Error("This product has no barcode yet: link it as its main barcode instead");
   d.db
     .prepare("INSERT OR REPLACE INTO barcode_aliases (barcode_key, barcode, product_id, supplier, at) VALUES (?, ?, ?, ?, ?)")
-    .run(barcodeKey(barcode), barcode.trim(), productId, supplier ?? null, now());
-  logChange(d.db, { session_id: sessionId, product_id: productId, kind: "alias", new_value: barcode.trim(), note: supplier });
+    .run(barcodeKey(barcode), cleanBarcode(barcode), productId, supplier ?? null, now());
+  logChange(d.db, { session_id: sessionId, product_id: productId, kind: "alias", new_value: cleanBarcode(barcode), note: supplier });
   return view(d.db, p, sessionId);
 }
 
@@ -534,6 +543,10 @@ export async function undoChange(d: Deps, changeId: number): Promise<string> {
       msg = "Product re-enabled with its barcode";
       break;
     }
+    case "tracking":
+      upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { maintain_stock: Boolean(parse(c.old_value)) }));
+      msg = "Stock tracking put back";
+      break;
     case "price": {
       const old = parse(c.old_value) as { cost: number | null; retail: number | null };
       upsertProduct(d.db, await d.syncro.updateProduct(c.product_id, { price_cost: old.cost ?? 0, price_retail: old.retail ?? 0 }));

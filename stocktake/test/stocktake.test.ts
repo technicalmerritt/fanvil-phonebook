@@ -32,6 +32,10 @@ describe("barcode matching", () => {
     expect(barcodeKey("5053118095531 ")).toBe("5053118095531");
     expect(barcodeKey("tm123")).toBe("TM123");
     expect(codeKey("Z890 UD-WIFI6E")).toBe("z890udwifi6e");
+    // Phone cameras put "]C1" (GS1-128) in front of some barcodes; it isn't part of the label.
+    expect(barcodeKey("]C1RBSKU11951")).toBe("RBSKU11951");
+    expect(barcodeKey("]E05053118095531")).toBe("5053118095531");
+    expect(barcodeKey("RBSKU\x1d11951")).toBe("RBSKU11951");
   });
   it("finds products scanned as EAN-13 when Syncro holds the 12-digit UPC", () => {
     expect(findByBarcode(db, "0023942436676").map((p) => p.id)).toEqual([1]);
@@ -214,5 +218,19 @@ describe("price later", () => {
   it("suggests retail from cost when no retail is typed at add time", async () => {
     const r = await st.createProduct(deps, { sessionId: null, barcode: "5050000000030", name: "Battery", supplier: "other", cost: 5, retail: null as any, qty: 1 });
     expect(syncro.data.get(r.product.id)!.price_retail).toBe(13.99); // 5.00 is in the up-to-10 tier: 5 x 2.2 x 1.2 = 13.20 -> 13.99
+  });
+});
+
+describe("untracked products", () => {
+  it("counting switches stock tracking on, and undo switches it back off", async () => {
+    syncro.data.get(5)!.maintain_stock = false;
+    await syncProducts(db, syncro as any);
+    const s = st.startSession(db);
+    const r = await st.saveCount(deps, { sessionId: s.id, productId: 5, qty: 3 });
+    expect(syncro.data.get(5)).toMatchObject({ maintain_stock: true, quantity: 3 });
+    expect(r.warnings.join(" ")).toMatch(/switched on/);
+    const ch = db.prepare("SELECT id FROM changes WHERE kind = 'tracking'").get() as { id: number };
+    await st.undoChange(deps, ch.id);
+    expect(syncro.data.get(5)!.maintain_stock).toBe(false);
   });
 });

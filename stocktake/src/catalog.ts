@@ -8,8 +8,21 @@ import type { SyncroClient, SyncroProduct } from "./syncro.js";
 import type { TargetClient, TargetProduct } from "./target.js";
 
 /** Barcode match key: drops all whitespace (incl. non-breaking spaces seen in live data), case, and leading zeros. */
+/**
+ * What's actually printed on the label. Phone cameras and some USB scanners put a symbology
+ * prefix in front of GS1 barcodes ("]C1" for GS1-128, "]E0", "]d2"...) and invisible separator
+ * characters inside them. Neither is part of the barcode.
+ */
+export function cleanBarcode(s: string | null | undefined): string {
+  return String(s ?? "")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .trim()
+    .replace(/^\][A-Za-z][0-9A-Za-z]/, "")
+    .trim();
+}
+
 export function barcodeKey(s: string | null | undefined): string {
-  const t = String(s ?? "")
+  const t = cleanBarcode(s)
     .replace(/[\s ​﻿]+/g, "")
     .toUpperCase();
   return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/, "") : t;
