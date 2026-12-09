@@ -110,7 +110,11 @@ export const BoxReadSchema = z.object({
   part_code: z.string().describe("Manufacturer part code / MPN / SKU if printed (often near the barcode), or empty"),
   barcode_digits: z.string().describe("Digits of any EAN/UPC barcode visible, or empty"),
   syncro_name: z.string().describe("Short product name for a till/POS list, max 60 characters, e.g. 'Logitech M185 Wireless Mouse Grey'"),
-  description: z.string().describe("One or two plain sentences: what it is and key specs printed on the box"),
+  description: z
+    .string()
+    .describe(
+      "Customer-facing description that appears on the customer's receipt: what the product is and its key specs, e.g. 'Soft OLED replacement screen for iPhone 13'. Max 120 characters. Describe the product itself. Never mention the box, packaging, photo, label, sticker, 'front', 'printed' or what you can or can't see.",
+    ),
   category_guess: z.string().describe("One of: Cables, Networking, Memory, Storage, Power Supplies, Laptops, Monitors, Peripherals, Phone Accessories, Phone Parts, Components, Software, Other"),
   unsure: z.array(z.string()).describe("Anything you could not read clearly or had to guess"),
 });
@@ -118,7 +122,9 @@ export type BoxRead = z.infer<typeof BoxReadSchema>;
 
 const SYSTEM = `You read product packaging photos for a small UK computer and phone repair shop doing a stock take.
 Report only what is printed on the packaging. Never invent model numbers, part codes or specs.
-If something is unreadable, leave it empty and say so in "unsure". UK English.`;
+If something is unreadable, leave it empty and say so in "unsure". UK English.
+The name and description go on customer receipts and invoices: write them about the product, never about the photo or packaging.
+Notes about what you could or couldn't read belong only in "unsure".`;
 
 export async function readBoxPhoto(cfg: Config["ai"], image: { base64: string; mediaType: string }): Promise<BoxRead> {
   if (!cfg.apiKey) throw new Error("No AI key set (ANTHROPIC_API_KEY)");
