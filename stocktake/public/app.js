@@ -544,7 +544,7 @@ $("#btnCopyPrices").onclick = async () => {
     "- Cost must be EX VAT, per single item. If the site only shows a price inc VAT, divide it by 1.2. If it's a multi-pack, divide by the pack size.",
     "- Leave Retail inc VAT blank: my stock app works it out from the cost.",
     "- Never guess. If you can't find an item or aren't sure it's the same product, leave its cost blank.",
-    "Reply with this table, same columns, ID column unchanged, Cost ex VAT filled in as a plain number (e.g. 14.20). Under the table, list any items you left blank and why.",
+    "Reply with this table, same columns, ID column unchanged, Cost ex VAT filled in as a plain number (e.g. 14.20). Under the table, list any items you left blank and why, without any prices in that list.",
     "",
     "ID | Name | Barcode | Supplier | Cost ex VAT | Retail inc VAT",
     ...unpricedList.map((p) => [p.id, cell(title(p)), cell(cleanBarcode(p.barcode)), cell(supplierOf(p.vendor_ids)), p.cost ?? "", p.retail ?? ""].join(" | ")),
