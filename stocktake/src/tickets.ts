@@ -1,7 +1,7 @@
 /**
  * Shop price tickets (point of sale cards) in A4, A5, A6 and A7.
- * All portrait. Everything prints on plain A4 paper: one A4, two A5, four A6 or eight A7 per sheet, with cut lines
- * (A5 and A7 sheets print landscape so the tickets can stand upright).
+ * Portrait by default, landscape when asked. Everything prints on plain A4 paper: one A4, two A5, four A6 or
+ * eight A7 per sheet, with guillotine cut marks (the A4 sheet itself turns whichever way the tickets fit).
  * Product name, price and barcode come from Syncro; selling points start from the Syncro / supplier
  * description and can be edited; add-ons (antivirus, set-up, screen protector...) are Syncro products too,
  * so their prices stay right. Tickets never write anything to Syncro.
@@ -29,6 +29,15 @@ export const TICKET_SIZES = {
   a7: { name: "A7 (8 per sheet)", w: 74.25, h: 105, cols: 4, rows: 2, k: 0.36, bullets: 4, addons: 1, layout: "tall", sheet: "landscape" },
 } as const;
 export type TicketSize = keyof typeof TICKET_SIZES;
+export const ORIENTATIONS = { portrait: "Portrait (upright)", landscape: "Landscape (on its side)" } as const;
+export type Orientation = keyof typeof ORIENTATIONS;
+
+/** A ticket size turned the chosen way: landscape swaps width and height and the rows and columns, and turns the sheet. */
+export function sheetLayout(size: TicketSize, orient: Orientation = "portrait") {
+  const f = TICKET_SIZES[size] ?? TICKET_SIZES.a5;
+  if (orient !== "landscape" || f.layout === "hook") return { ...f };
+  return { ...f, w: f.h, h: f.w, cols: f.rows, rows: f.cols, layout: "wide" as const, sheet: f.sheet === "portrait" ? ("landscape" as const) : ("portrait" as const) };
+}
 
 // ---------------- brand ----------------
 
@@ -524,12 +533,12 @@ const extrasBar = (line: string) => {
   return `<div class="xb">${m ? `<b>${esc(m[1]!)}</b> ${esc(m[2]!)}` : esc(line)}</div>`;
 };
 
-function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: TicketStyle, theme?: ReturnType<typeof activeTheme>): string {
+function ticketHtml(t: TicketView, size: TicketSize, brand: Brand, style: TicketStyle, theme?: ReturnType<typeof activeTheme>, layout: "tall" | "wide" = "tall"): string {
   const f = TICKET_SIZES[size];
   const addons = t.addons.slice(0, f.addons);
   const saving = t.data.was && t.price && t.data.was > t.price ? t.data.was - t.price : 0;
   // the theme band is always there (empty when no theme) so the rows of the ticket never shift
-  return `<div class="cell"><div class="t ${style} ${f.layout} ${size}">
+  return `<div class="cell"><div class="t ${style} ${layout} ${size}">
     <div class="th">${theme ? `${motif(theme.motif)}<span>${esc(theme.text)}</span>${motif(theme.motif)}` : ""}</div>
     <div class="hd">${brand.logo ? `<img class="logo" src="/tickets/logo" alt="" onerror="this.remove()">` : ""}
       <span class="bn">${brand.name ? `<b>${esc(brand.name)}</b>` : ""}${brand.tagline ? `<i>${esc(brand.tagline)}</i>` : ""}</span>
@@ -559,14 +568,17 @@ function fitTickets(){var cut=[];document.querySelectorAll(".t").forEach(functio
   function ok(s){f.style.setProperty("--f",s);var cs=getComputedStyle(m),H=m.clientHeight-parseFloat(cs.paddingTop)-parseFloat(cs.paddingBottom);
     if(f.offsetHeight>H||f.scrollWidth>f.clientWidth+1)return false;
     var els=f.querySelectorAll("li,h1");for(var i=0;i<els.length;i++)if(els[i].scrollWidth>els[i].clientWidth+1)return false;return true}
+  /* the whole ticket fits too: on landscape tickets the price column can push the foot off the bottom */
+  function all(s){return ok(s)&&t.scrollHeight<=t.clientHeight+1}
   var min=.55,steps=["tight","tighter","tightest","bare"],n=0;
   t.classList.remove("tight","tighter","tightest","bare");
-  while(!ok(min)&&n<steps.length)t.classList.add(steps[n++]);
+  while(!all(min)&&n<steps.length)t.classList.add(steps[n++]);
   var dropped=Number(t.dataset.dropped||0);
   while(!ok(min)){var li=f.querySelectorAll("li");if(!li.length)break;li[li.length-1].remove();dropped++}
+  if(!all(min))cut.push(t.querySelector("h1").textContent+" (too much for this size)");
   t.dataset.dropped=dropped;
   if(dropped)cut.push(t.querySelector("h1").textContent+" ("+dropped+" left off)");
-  var lo=min,hi=3.4;for(var i=0;i<14;i++){var mid=(lo+hi)/2;ok(mid)?lo=mid:hi=mid}
+  var lo=min,hi=3.4;for(var i=0;i<14;i++){var mid=(lo+hi)/2;all(mid)?lo=mid:hi=mid}
   f.style.setProperty("--f",lo)});
   document.querySelectorAll(".hk").forEach(function(k){var n=k.querySelector(".hn span"),p=k.querySelector(".hp");
     if(n.scrollHeight>n.clientHeight+4)cut.push(n.textContent+" (name cut short)");
@@ -600,8 +612,24 @@ export function hookSize(w?: number, h?: number): { w: number; h: number; cols: 
   return { ...size, cols: Math.floor(200 / size.w), rows: Math.floor(287 / size.h) };
 }
 
-export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand, opts: { copies?: number; style?: TicketStyle; hookW?: number; hookH?: number } = {}): string {
-  const base = TICKET_SIZES[size] ?? TICKET_SIZES.a5;
+/**
+ * Guillotine marks for one sheet: a thin dashed line along every cut, right across the sheet, with a solid
+ * black mark where each cut meets the edge of the paper, so the blade can be lined up from the edge.
+ * Cuts run along the white edge round each ticket, so they never cross anything printed.
+ */
+function cutMarks(sw: number, sh: number, ox: number, oy: number, w: number, h: number, cols: number, rows: number): string {
+  const xs = Array.from({ length: cols + 1 }, (_, i) => +(ox + i * w).toFixed(2)).filter((x) => x > 0.5 && x < sw - 0.5);
+  const ys = Array.from({ length: rows + 1 }, (_, i) => +(oy + i * h).toFixed(2)).filter((y) => y > 0.5 && y < sh - 0.5);
+  const M = 12; // solid mark length in from each edge (printers leave the outer 3-5mm blank)
+  const v = xs.map((x) => `<line x1="${x}" y1="0" x2="${x}" y2="${sh}" class="cl"/><line x1="${x}" y1="0" x2="${x}" y2="${M}" class="cm"/><line x1="${x}" y1="${sh - M}" x2="${x}" y2="${sh}" class="cm"/>`);
+  const hz = ys.map((y) => `<line x1="0" y1="${y}" x2="${sw}" y2="${y}" class="cl"/><line x1="0" y1="${y}" x2="${M}" y2="${y}" class="cm"/><line x1="${sw - M}" y1="${y}" x2="${sw}" y2="${y}" class="cm"/>`);
+  if (!v.length && !hz.length) return "";
+  return `<svg class="cuts" viewBox="0 0 ${sw} ${sh}" aria-hidden="true">${v.join("")}${hz.join("")}</svg>`;
+}
+
+export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand, opts: { copies?: number; style?: TicketStyle; hookW?: number; hookH?: number; orient?: Orientation } = {}): string {
+  const orient: Orientation = opts.orient === "landscape" ? "landscape" : "portrait";
+  const base = sheetLayout(size in TICKET_SIZES ? size : "a5", orient);
   const isHook = base.layout === "hook";
   const f = isHook ? { ...base, ...hookSize(opts.hookW, opts.hookH) } : base;
   const style: TicketStyle = opts.style && opts.style in TICKET_STYLES ? opts.style : "block";
@@ -611,7 +639,14 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
   const sheets: string[] = [];
   const theme = activeTheme(brand);
   const dealInColumn = isHook && f.w >= 55 && f.h >= 36; // room above the barcode for a deal label
-  for (let i = 0; i < list.length; i += per) sheets.push(`<div class="sheet">${list.slice(i, i + per).map((t) => (isHook ? hookHtml(t, style, brand.logo && f.w >= HOOK_LOGO_MIN_W, dealInColumn) : ticketHtml(t, size, brand, style, theme))).join("")}</div>`);
+  const sw = f.sheet === "landscape" ? 297 : 210, sh = f.sheet === "landscape" ? 210 : 297;
+  const gx = isHook ? 5 : 0; // hook tags sit 5mm in from the edge
+  for (let i = 0; i < list.length; i += per) {
+    const page = list.slice(i, i + per);
+    // marks only round the tickets actually on this sheet
+    const marks = per > 1 ? cutMarks(sw, sh, gx, gx, f.w, f.h, Math.min(f.cols, page.length), Math.ceil(page.length / f.cols)) : "";
+    sheets.push(`<div class="sheet">${page.map((t) => (isHook ? hookHtml(t, style, brand.logo && f.w >= HOOK_LOGO_MIN_W, dealInColumn) : ticketHtml(t, size, brand, style, theme, f.layout === "wide" ? "wide" : "tall"))).join("")}${marks}</div>`);
+  }
   const primary = hex(brand.primary, FALLBACK.primary);
   const accent = theme?.accent ?? hex(brand.accent, FALLBACK.accent);
   const pad = isHook ? 1.5 : per === 1 ? 7 : 5; // a white margin so a slightly-off cut never shows
@@ -629,11 +664,21 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     @page{size:A4 ${f.sheet};margin:0}
     .noprint{padding:12px 16px;font-size:16px;background:#fff;border-bottom:1px solid #ccc;position:sticky;top:0;z-index:2}
     .noprint button{font-size:17px;padding:8px 18px;margin-left:8px}
-    .sheet{width:${f.sheet === "landscape" ? 297 : 210}mm;height:${f.sheet === "landscape" ? 210 : 297}mm;background:#fff;margin:8mm auto;display:grid;${isHook ? "padding:5mm;align-content:start;" : ""}grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
-    .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm;${per === 1 ? "" : "outline:.2mm dashed #999;outline-offset:-.1mm;"}}
-    .t{--u:${(f.w - pad * 2) / 100}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
+    .sheet{width:${sw}mm;height:${sh}mm;position:relative;background:#fff;margin:8mm auto;display:grid;${isHook ? "padding:5mm;align-content:start;" : ""}grid-template-columns:repeat(${f.cols},${f.w}mm);grid-template-rows:repeat(${f.rows},${f.h}mm);page-break-after:always;overflow:hidden}
+    .cell{width:${f.w}mm;height:${f.h}mm;padding:${pad}mm}
+    .cuts{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+    .cuts .cl{stroke:#888;stroke-width:.2;stroke-dasharray:1.5 1.2}.cuts .cm{stroke:#000;stroke-width:.35}
+    .t{--u:${((f.w - pad * 2) / 100) * (f.layout === "wide" ? 0.5 : 1)}mm;--p:${primary};--pi:${inkOn(primary)};--a:${accent};--ai:${inkOn(accent)};--pt:${textOnWhite(primary)};
       width:100%;height:100%;display:grid;overflow:hidden;background:#fff;color:#000;--r:calc(var(--u)*4);border-radius:var(--r)}
     .t.tall{grid-template:auto auto 1fr auto auto auto/1fr}
+    /* landscape: name and points on the left, price on the right */
+    .t.wide{grid-template:auto auto 1fr auto auto/1.12fr 1fr}
+    .wide .th,.wide .hd,.wide .xb,.wide .ft{grid-column:1/3}.wide .mid{grid-column:1;grid-row:3}.wide .buy{grid-column:2;grid-row:3;justify-content:center}
+    .wide .now{font-size:calc(var(--u)*30)}.tighter.wide .now{font-size:calc(var(--u)*24)}
+    .wide .ex,.wide .deal{margin-left:calc(var(--u)*3)}.wide .xb{margin-top:calc(var(--u)*3)}
+    .block.wide .hd{padding-bottom:calc(var(--u)*3);border-bottom-right-radius:var(--r)}.block.wide .mid{border-radius:0 0 var(--r) 0}
+    .plain.wide .pr{border-top:0}.plain.wide .buy{border-left:.6mm solid #000}
+    .plain.wide .ex,.plain.wide .deal{margin-left:calc(var(--u)*4);margin-right:calc(var(--u)*4)}.plain.wide .xb{margin-top:calc(var(--u)*1)}
     /* seasonal theme band across the top */
     .th{--tb:${theme?.band ?? "#fff"};--ti:${inkOn(theme?.band ?? "#ffffff")};background:var(--tb);color:var(--ti);display:flex;align-items:center;justify-content:center;gap:calc(var(--u)*2);font-size:max(12pt,calc(var(--u)*3.6));font-weight:800;letter-spacing:.06em;text-transform:uppercase;line-height:1.1;text-align:center}
     .th:not(:empty){padding:calc(var(--u)*1.8) calc(var(--u)*5)}
@@ -690,6 +735,7 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     .a7 .specs{gap:.8em 1.2em;margin-top:1.8em}
     .a7 .ex{margin:0 0 calc(var(--u)*2);padding:calc(var(--u)*1.2) calc(var(--u)*4)}
     .a7 .now{font-size:calc(var(--u)*27)}
+    .a7.wide .ex{display:none} /* a landscape A7 is too small for add-ons as well as the facts */
     /* slatwall hook tag */
     .hk{--a:${accent};--ai:${inkOn(accent)};width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#000;border-radius:${Math.min(3.5, f.h * 0.08).toFixed(1)}mm}
     .hn{background:var(--a);color:var(--ai);border-radius:0 0 ${Math.min(3.5, f.h * 0.08).toFixed(1)}mm ${Math.min(3.5, f.h * 0.08).toFixed(1)}mm;padding:1.2mm 2.5mm 1.5mm;text-align:right;line-height:1.08;flex:none}
@@ -733,6 +779,6 @@ export function ticketPage(tickets: TicketView[], size: TicketSize, brand: Brand
     @media print{body{background:#fff}.noprint{display:none}.sheet{margin:0}}`;
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Price tickets</title>
   <style>${css}</style></head><body>
-  <div class="noprint">${esc(f.name)}${isHook ? ` ${f.w} x ${f.h} mm (${per} per sheet)` : ""} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page")${f.sheet === "landscape" ? ", with the paper set to landscape (the tickets themselves stand upright)" : ""}, with background graphics on${per > 1 ? ", then cut along the dashed lines" : ""}.
+  <div class="noprint">${esc(f.name)}${isHook ? ` ${f.w} x ${f.h} mm (${per} per sheet)` : ""} · ${list.length} ticket(s) on ${sheets.length} sheet(s) of A4. Print at 100% (not "fit to page")${f.sheet === "landscape" ? ", with the paper set to landscape" : ""}, with background graphics on.${per > 1 ? " To cut: line the guillotine blade up with the black marks at the edge of the sheet and cut along the dashed lines, the full-length cuts first." : ""}
   <button onclick="print()">Print</button><span id="cut" hidden></span></div>${sheets.join("")}<script>${FIT_SCRIPT}</script></body></html>`;
 }

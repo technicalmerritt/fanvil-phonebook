@@ -63,6 +63,24 @@ describe("price tickets", () => {
       expect(html).toContain(size === "a5" || size === "a7" ? "size:A4 landscape" : "size:A4 portrait");
       expect(html).toContain(`class="t block tall ${size}"`);
     }
+    // landscape turns each ticket (and the sheet) on its side, same number per sheet
+    for (const [size, per, sheet] of [["a4", 1, "landscape"], ["a5", 2, "portrait"], ["a6", 4, "landscape"], ["a7", 8, "portrait"]] as const) {
+      const html = tk.ticketPage(tickets, size, brand, { copies: 5, orient: "landscape" });
+      expect(count(html, /class="sheet"/g)).toBe(Math.ceil(10 / per));
+      expect(html).toContain(`size:A4 ${sheet}`);
+      expect(html).toContain(`class="t block wide ${size}"`);
+    }
+    // hook tags ignore the orientation (their size is set in mm)
+    expect(tk.ticketPage(tickets, "hook", brand, { orient: "landscape" })).toContain("size:A4 portrait");
+    // guillotine marks: dashed line along each cut plus solid marks at both paper edges; none on a single A4
+    const a6 = tk.ticketPage(tickets, "a6", brand, { copies: 2 }); // 4 tickets: one cut each way
+    expect(count(a6, /class="cl"/g)).toBe(2);
+    expect(count(a6, /class="cm"/g)).toBe(4);
+    expect(a6).toContain('x1="105" y1="0" x2="105" y2="297"');
+    expect(tk.ticketPage(tickets, "a4", brand)).not.toContain('class="cuts"');
+    const hook = tk.ticketPage(tickets, "hook", brand); // 2 tags side by side: 3 upright cuts, 2 across
+    expect(count(hook, /class="cl"/g)).toBe(5);
+    expect(hook).toContain('x1="145" y1="0"');
     const html = tk.ticketPage(tickets, "a5", brand);
     expect(html).toContain("Test &lt;Shop&gt;");
     // a light brand colour gets black text on it, and is never used as text on white
@@ -92,7 +110,8 @@ describe("price tickets", () => {
     // every text size except the big price and the block that scales to fit has the 12pt (or larger) floor
     const sizes = [...html.matchAll(/font-size:([^;}]+)/g)].map((m) => m[1]!);
     const bare = sizes.filter((s) => !/^max\((1[2-9]|[2-9]\d)pt,/.test(s) && !/^min\(\d+(\.\d)?pt,95cqh\)$/.test(s) && !/^(\.\d+em|[67]pt|1[67]px|(1[2-9]|[2-9]\d)(\.\d)?pt)$/.test(s));
-    expect(bare).toEqual(["calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
+    // big prices only (landscape 30/24, portrait 25/27/19)
+    expect(bare).toEqual(["calc(var(--u)*30)", "calc(var(--u)*24)", "calc(var(--u)*var(--f,1))", "calc(var(--u)*25)", "calc(var(--u)*27)", "calc(var(--u)*19)"]);
   });
 
   it("picks an icon for each point, a model code and the accessories bar", () => {
