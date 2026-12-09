@@ -537,11 +537,17 @@ function renderUnpriced(list) {
 $("#btnCopyPrices").onclick = async () => {
   const cell = (v) => String(v ?? "").replace(/[|\t\n]+/g, " ").trim();
   const lines = [
-    "For each item below, find my trade cost price ex VAT on the supplier's website (from my order history if you can, otherwise the price I see when logged in). Match by barcode first, then by name.",
-    "Reply with ONLY this table, same columns and the ID column unchanged, with the Cost ex VAT column filled in. Leave Retail inc VAT blank unless I've told you a price. If you can't find an item, leave its cost blank.",
+    "Please find my trade cost for each item below. I'm logged in to the supplier's website in this browser.",
+    "- Look in my order history first and use the price I last paid. If I've never ordered it, use the price shown to me when logged in.",
+    "- Match by the barcode/SKU first (Replacebase SKUs look like RBSKU12345), then by name.",
+    "- If the Supplier column is blank, try Replacebase first, then MobileSentrix, then iParts4u.",
+    "- Cost must be EX VAT, per single item. If the site only shows a price inc VAT, divide it by 1.2. If it's a multi-pack, divide by the pack size.",
+    "- Leave Retail inc VAT blank: my stock app works it out from the cost.",
+    "- Never guess. If you can't find an item or aren't sure it's the same product, leave its cost blank.",
+    "Reply with this table, same columns, ID column unchanged, Cost ex VAT filled in as a plain number (e.g. 14.20). Under the table, list any items you left blank and why.",
     "",
     "ID | Name | Barcode | Supplier | Cost ex VAT | Retail inc VAT",
-    ...unpricedList.map((p) => [p.id, cell(title(p)), cell(p.barcode), cell(supplierOf(p.vendor_ids)), p.cost ?? "", p.retail ?? ""].join(" | ")),
+    ...unpricedList.map((p) => [p.id, cell(title(p)), cell(cleanBarcode(p.barcode)), cell(supplierOf(p.vendor_ids)), p.cost ?? "", p.retail ?? ""].join(" | ")),
   ];
   const text = lines.join("\n");
   try { await navigator.clipboard.writeText(text); toast(`Copied ${unpricedList.length} item(s)`); }
