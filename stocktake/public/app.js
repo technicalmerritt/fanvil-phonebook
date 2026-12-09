@@ -122,7 +122,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key.length === 1) { $("#scan").focus(); }
 });
 
+/** Phone cameras put a hidden type code like "]C1" in front of some barcodes. It isn't on the label. */
+const cleanBarcode = (s) => String(s ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim().replace(/^\][A-Za-z][0-9A-Za-z]/, "").trim();
+
 async function scan(code) {
+  code = cleanBarcode(code);
+  if (!code) return;
   if (busy) return;
   busy = true;
   $("#result").innerHTML = `<div class="card muted">Looking up ${esc(code)}…</div>`;
